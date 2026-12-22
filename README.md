@@ -25,7 +25,7 @@
 由于PD解析问题，可能部分解析不完整，后续进行更新补足。
 
 # 协议检测
-得益于 **RKX3** 的能力，在自动模式下，可以一次性测出支持：*小米私有快充、SPR AVS、EPR*下协议具体档位。左图来自酷态科15ULTRA充电宝，右图来自小米P25新国标。图片用于展示参考。上位机支持快捷查看具体档位/电压电流范围。
+得益于 **RKX3** 的能力，在自动模式下，可以一次性测出支持：*小米私有快充、SPR AVS、EPR*下协议具体档位。左图来自酷态科15ULTRA充电宝，右图来自小米P25新国标。图片用于展示参考。上位机支持快捷查看具体档位/电压电流范围。同时可导出***检测结果协议图片***，图片内协议排版为准自适应，用于适配不同充电器布局。防止因充电器PD协议条目过多，导致图片比例不当，影响查看。
 
 <img width="350" height="420" alt="image" src="https://github.com/user-attachments/assets/d6cab4bb-9742-4393-8be3-e625462596fd" /><img width="350" height="420" alt="image" src="https://github.com/user-attachments/assets/c9ca62b7-b0b3-4142-a4f0-238be0b83fa4" />
 <img width="900" height="502" alt="image" src="https://github.com/user-attachments/assets/79839ac2-bfd0-4843-a0e1-6f99ce016ba5" />
