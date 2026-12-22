@@ -1,4 +1,4 @@
-# RYKEN-X3-
+# RYKEN-X3
 一款USB Meter设备的上位机，配合官方固件，已完成做种功能配置。点击下载，安装后即可使用。
 https://github.com/12-yuba/RYKEN-X3/releases
 请选择最新版本，如有更新情况下。
