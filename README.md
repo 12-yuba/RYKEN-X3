@@ -31,3 +31,6 @@ https://github.com/12-yuba/RYKEN-X3/releases
 <img width="350" height="420" alt="image" src="https://github.com/user-attachments/assets/d6cab4bb-9742-4393-8be3-e625462596fd" /><img width="350" height="420" alt="image" src="https://github.com/user-attachments/assets/c9ca62b7-b0b3-4142-a4f0-238be0b83fa4" />
 <img width="900" height="502" alt="image" src="https://github.com/user-attachments/assets/79839ac2-bfd0-4843-a0e1-6f99ce016ba5" />
 
+# 许可证
+
+本项目采用 [GNU General Public License v3.0](LICENSE)（GPL-3.0）开源。
