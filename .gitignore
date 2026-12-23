@@ -1,0 +1,6 @@
+# Rust 编译产物（本地 3.6 GB，绝不能进仓库）
+/target/
+rkx3-ui/target/
+
+# 本机国内镜像配置，不要强加给别人
+/.cargo/

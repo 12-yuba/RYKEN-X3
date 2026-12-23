@@ -1,0 +1,2638 @@
+// RYKEN-X3 主界面
+//
+// 结构：顶栏（含页签） + 五个页面 + 底栏
+//   - 实时：KPI + 四轴曲线（已完成）
+//   - 诱骗：协议选择 / 开关 / 档位表（本轮新增）
+//   - 检测 / 报文 / 设置：占位，后续填
+//
+// 渲染取向：软件渲染器（renderer-software），不碰 GPU。
+
+import { Button, CheckBox, ComboBox, LineEdit, ScrollView, Slider } from "std-widgets.slint";
+
+export global Theme {
+    out property <color> bg: #f5f7fb;
+    out property <color> panel: #ffffff;
+    out property <color> line: #e1e7f0;
+    out property <color> text: #1f2937;
+    out property <color> dim: #78869b;
+    out property <color> green: #16a34a;
+    out property <color> blue: #2563eb;
+    out property <color> red: #dc2626;
+    out property <color> amber: #d97706;
+    out property <color> sel: #edf3fb;
+}
+
+// ───────────────────────── 导入曲线独立窗口 ─────────────────────────
+// 导入的 CSV/RDB 不再覆盖主窗口实时/记录曲线，而在这个独立 Slint 窗口中展示。
+export component CurveImportWindow inherits Window {
+    in property <string> window-title: "RYKEN · 导入曲线";
+    in property <string> summary: "";
+    in property <image> chart;
+    in property <string> selected-data: "";
+    in-out property <length> cursor-x: 0px;
+    in-out property <bool> cursor-visible: false;
+    callback curve-pointer(float);
+    in property <string> footer: "独立窗口：导入曲线不会替换主窗口的记录和实时曲线。";
+    callback close-requested();
+
+    icon: @image-url("../resources/ryken-x3.png");
+    title: root.window-title;
+    min-width: 720px;
+    min-height: 520px;
+    background: Theme.bg;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 10px;
+            Text { text: root.window-title; color: Theme.text; font-size: 18px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+            Button { text: "关闭"; clicked => { root.close-requested(); } }
+        }
+        Text { text: root.summary; color: Theme.dim; font-size: 13px; wrap: word-wrap; }
+        Text {
+            text: root.selected-data == "" ? "在曲线上移动鼠标选点：查看该点电压、电流、功率、容量、能量、温度及 D+/CC 数据" : root.selected-data;
+            color: root.selected-data == "" ? Theme.dim : Theme.text;
+            font-size: 12px;
+            wrap: word-wrap;
+            min-height: 30px;
+        }
+        Rectangle {
+            background: Theme.panel;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.line;
+            clip: true;
+            vertical-stretch: 1;
+            Image { source: root.chart; image-fit: fill; width: 100%; height: 100%; }
+            if (root.cursor-visible) : Rectangle {
+                x: root.cursor-x;
+                y: 0px;
+                width: 1px;
+                height: 100%;
+                background: #5b6576;
+            }
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                mouse-cursor: crosshair;
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.move || (event.kind == PointerEventKind.down && event.button == PointerEventButton.left)) {
+                        root.cursor-x = self.mouse-x;
+                        root.cursor-visible = true;
+                        root.curve-pointer(self.mouse-x / self.width);
+                    }
+                }
+            }
+        }
+        Text { text: root.footer; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+    }
+}
+
+/// 检测结果一格
+export struct DetTile {
+    key: string,
+    name: string,
+    val: string,
+    tint: color,
+}
+
+export struct DetDetailItem {
+    label: string,
+    value: string,
+}
+
+export struct MessageDetailRow {
+    wide: bool,
+    section: string,
+    units: int,
+    label-width: int,
+    left-label: string,
+    left-value: string,
+    right-label: string,
+    right-value: string,
+    badge: string,
+    badge-detail: string,
+}
+
+export struct MeasurementRow {
+    name: string,
+    start: string,
+    end: string,
+    average: string,
+    maximum: string,
+}
+
+/// 档位表一行
+export struct TierItem {
+    index: int,
+    tag: string,
+    volt: string,
+    curr: string,
+    watt: string,
+    adj: bool,
+    vmin: int,
+    vmax: int,
+    imin: int,
+    imax: int,
+    no-current: bool,
+    voltage-range: string,
+    current-range: string,
+}
+
+/// 一条接收报文
+export struct MessageItem {
+    number: string,
+    elapsed: string,
+    protocol: string,
+    name: string,
+    short-name: string,
+    tint: color,
+    sop: string,
+    message-id: string,
+    direction: string,
+    direction-label: string,
+    revision: string,
+    extended: string,
+    voltage: string,
+    current: string,
+    detail: string,
+    crc: string,
+    bytes: string,
+}
+
+export struct PdoItem {
+    tag: string,
+    summary: string,
+    watts: string,
+}
+
+/// 设备内离线记录文件
+export struct OfflineFileItem {
+    name: string,
+    details: string,
+}
+
+/// x86 首页实时大卡：彩色渐变、当前值大字、下方极值/容量说明。
+component LiveValueCard inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <string> unit;
+    in property <string> detail;
+    in property <color> tint-from: #16a34a;
+    in property <color> tint-to: #0f7a37;
+    in property <bool> clickable: true;
+    callback clicked();
+    callback double-clicked();
+
+    background: @linear-gradient(135deg, root.tint-from 0%, root.tint-to 100%);
+    border-radius: 12px;
+    clip: true;
+    VerticalLayout {
+        padding-left: 14px;
+        padding-right: 10px;
+        padding-top: 8px;
+        padding-bottom: 7px;
+        spacing: 1px;
+        Text { text: root.label; color: #ffffffe6; font-size: 12px; font-weight: 600; }
+        HorizontalLayout {
+            spacing: 4px;
+            alignment: LayoutAlignment.start;
+            Text { text: root.value; color: white; font-size: 26px; font-weight: 800; font-family: "Consolas"; vertical-alignment: bottom; }
+            Text { text: root.unit; color: #ffffffc0; font-size: 13px; vertical-alignment: bottom; }
+        }
+        Text { text: root.detail; color: #ffffffd8; font-size: 11px; }
+    }
+    TouchArea {
+        x: 0px; y: 0px; width: 100%; height: 100%; enabled: root.clickable;
+        mouse-cursor: root.clickable ? pointer : default;
+        clicked => { root.clicked(); }
+        double-clicked => { root.double-clicked(); }
+    }
+}
+
+component DataLineCell inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    height: 76px;
+    background: #f5f7fb;
+    border-width: 1px;
+    border-color: #e8ecf2;
+    border-radius: 11px;
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 14px;
+        spacing: 8px;
+        Text { text: root.label; color: #5b6576; font-size: 15px; font-weight: 600; width: 40px; vertical-alignment: center; }
+        Text { text: root.value; color: #101827; font-size: 25px; font-weight: 800; font-family: "Consolas"; horizontal-stretch: 1; horizontal-alignment: right; vertical-alignment: center; }
+        Text { text: "V"; color: #6b7280; font-size: 16px; vertical-alignment: center; }
+    }
+}
+
+// ───────────────────────── 实时页 ─────────────────────────
+component LivePage inherits Rectangle {
+    in property <string> vbus;
+    in property <string> ibus;
+    in property <string> pwr;
+    in property <string> energy;
+    in property <string> capacity;
+    in property <string> usb-lines;
+    in property <string> dp-voltage: "—";
+    in property <string> dm-voltage: "—";
+    in property <string> cc1-voltage: "—";
+    in property <string> cc2-voltage: "—";
+    in property <string> cc-status: "等待数据…";
+    in property <string> cc-updated: "—";
+    property <bool> data-line-open: false;
+    in property <string> max-voltage;
+    in property <string> max-voltage-time;
+    in property <string> max-current;
+    in property <string> max-current-time;
+    in property <string> peak-power;
+    in property <string> peak-power-time;
+    in property <string> average-power;
+    in property <string> average-power-time;
+    in property <string> total-energy;
+    in property <string> total-energy-time;
+    in property <string> total-capacity;
+    in property <string> total-capacity-time;
+    in property <int> selected-metric: -1;
+    callback metric-picked(int);
+    callback metric-double-clicked(int);
+    callback plot-pointer(int, float);
+    callback overview-pointer(int, float);
+    callback plot-scroll(float, float);
+    callback plot-reset();
+    callback measurement-toggle();
+    callback measurement-dialog-close();
+    callback plot-toggle(int);
+    callback plot-axis(int, float);
+    callback data-line-pointer(int, float);
+    in-out property <bool> show-voltage: true;
+    in-out property <bool> show-current: true;
+    in-out property <bool> show-power: true;
+    in-out property <bool> show-energy: false;
+    in-out property <bool> show-ah: false;
+    in-out property <bool> show-temp: false;
+    in-out property <bool> fill-power: true;
+    in property <bool> has-temperature: false;
+    in property <string> plot-selection;
+    in property <string> plot-axis-info: "";
+    in property <bool> measurement-active: false;
+    in property <string> measurement-summary: "";
+    in property <string> measurement-range: "";
+    in property <string> measurement-count: "";
+    in property <string> measurement-duration: "";
+    in property <string> measurement-energy: "";
+    in property <string> measurement-capacity: "";
+    in property <string> measurement-average-power: "";
+    in property <[MeasurementRow]> measurement-rows;
+    in property <bool> measurement-dialog-open: false;
+    in property <[string]> plot-multipliers;
+    in property <bool> recording;
+    in property <int> sample-ms;
+    in-out property <string> curve-import-path: "";
+    in property <string> curve-import-note: "";
+    in property <bool> curve-import-busy: false;
+    callback record-clicked();
+    callback sample-picked(int);
+    callback export-csv();
+    callback export-rdb();
+    callback curve-import();
+    in property <string> info;
+    in property <bool> has-data;
+    in property <string> empty-hint;
+    in property <image> chart;
+    in-out property <length> plot-w: 0px;
+    in-out property <length> plot-h: 0px;
+    in property <image> data-line-chart;
+    in-out property <length> data-line-chart-w: 0px;
+    in-out property <length> data-line-chart-h: 0px;
+    in property <string> data-line-hover: "";
+    in-out property <length> data-line-hover-x: 0px;
+    in-out property <length> data-line-hover-y: 0px;
+    in property <image> overview;
+    in-out property <length> overview-w: 0px;
+    in-out property <length> overview-h: 0px;
+    in property <string> plot-tooltip: "";
+    in-out property <length> plot-hover-x: 0px;
+    in-out property <length> plot-hover-y: 0px;
+
+    // 选择完 ComboBox 后延迟把键盘焦点移走，避免 Fluent 的黑色焦点框一直挂在下拉框上。
+    // 必须等弹层关闭把焦点还回来之后再移走，所以用 30ms Timer。
+    property <bool> clear-widget-focus-after-combo: false;
+    widget-focus-sink := FocusScope { }
+    Timer {
+        interval: 30ms;
+        running: root.clear-widget-focus-after-combo;
+        triggered => {
+            root.clear-widget-focus-after-combo = false;
+            widget-focus-sink.focus();
+        }
+    }
+    VerticalLayout {
+        HorizontalLayout {
+            height: 82px;
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-top: 10px;
+            spacing: 10px;
+
+            LiveValueCard {
+                horizontal-stretch: 1;
+                label: "电压 VBUS"; value: root.vbus; unit: "V";
+                detail: "最高 " + root.max-voltage + " " + root.max-voltage-time;
+                tint-from: #16a34a; tint-to: #0f7a37;
+                clickable: root.has-data; clicked => { root.metric-picked(0); }
+                double-clicked => { root.metric-double-clicked(0); }
+            }
+            LiveValueCard {
+                horizontal-stretch: 1;
+                label: "电流 IBUS"; value: root.ibus; unit: "A";
+                detail: "最大 " + root.max-current + " " + root.max-current-time;
+                tint-from: #2563eb; tint-to: #1a4fd0;
+                clickable: root.has-data; clicked => { root.metric-picked(1); }
+                double-clicked => { root.metric-double-clicked(1); }
+            }
+            LiveValueCard {
+                horizontal-stretch: 1;
+                label: "功率 PWR"; value: root.pwr; unit: "W";
+                detail: "峰值 " + root.peak-power + " " + root.peak-power-time;
+                tint-from: #dc2626; tint-to: #b01c1c;
+                clickable: root.has-data; clicked => { root.metric-picked(2); }
+                double-clicked => { root.metric-double-clicked(2); }
+            }
+            LiveValueCard {
+                horizontal-stretch: 1;
+                label: "能量 / 容量"; value: root.energy; unit: "Wh";
+                detail: "容量 " + root.capacity + " Ah";
+                tint-from: #0f9d8f; tint-to: #0b7c72;
+                clickable: root.has-data; clicked => { root.metric-picked(4); }
+                double-clicked => { root.metric-double-clicked(4); }
+            }
+            Rectangle {
+                horizontal-stretch: 2;
+                background: #ffffff;
+                border-width: 2px;
+                border-color: #64748b;
+                border-radius: 12px;
+                clip: true;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 10px;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        width: 176px;
+                        spacing: 2px;
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Text { text: "数据线电压"; color: Theme.text; font-size: 12px; font-weight: 600; vertical-alignment: center; width: 88px; }
+                            Button { text: "详情"; width: 40px; height: 22px; clicked => { root.data-line-open = true; } }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: "D+\n" + root.dp-voltage + " V"; color: #2563eb; font-size: 11px; font-weight: 600; font-family: "Consolas"; width: 54px; wrap: word-wrap; }
+                            Text { text: "D−\n" + root.dm-voltage + " V"; color: #d97706; font-size: 11px; font-weight: 600; font-family: "Consolas"; width: 54px; wrap: word-wrap; }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: "CC1\n" + root.cc1-voltage + " V"; color: #0f9d8f; font-size: 11px; font-weight: 600; font-family: "Consolas"; width: 54px; wrap: word-wrap; }
+                            Text { text: "CC2\n" + root.cc2-voltage + " V"; color: #7c3aed; font-size: 11px; font-weight: 600; font-family: "Consolas"; width: 54px; wrap: word-wrap; }
+                        }
+                    }
+                    Rectangle { width: 1px; background: Theme.line; }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        clip: true;
+                        background: transparent;
+                        changed width => { root.data-line-chart-w = self.width; }
+                        changed height => { root.data-line-chart-h = self.height; }
+                        Image { source: root.data-line-chart; image-fit: fill; width: 100%; height: 100%; }
+                        if (root.data-line-hover != "") : Rectangle {
+                            x: min(parent.width - self.width - 5px, max(5px, root.data-line-hover-x + 10px));
+                            y: min(parent.height - self.height - 4px, max(4px, root.data-line-hover-y + 8px));
+                            width: min(250px, parent.width - 10px);
+                            height: 24px;
+                            background: #181c23e8;
+                            border-radius: 5px;
+                            Text { x: 7px; y: 3px; width: parent.width - 14px; height: parent.height - 6px;
+                                text: root.data-line-hover; color: #ffffff; font-size: 10px; overflow: elide; vertical-alignment: center; }
+                        }
+                        TouchArea {
+                            x: 0px; y: 0px; width: 100%; height: 100%; mouse-cursor: crosshair;
+                            double-clicked => { root.data-line-open = true; }
+                            pointer-event(event) => {
+                                if (event.kind == PointerEventKind.move) {
+                                    root.data-line-hover-x = self.mouse-x;
+                                    root.data-line-hover-y = self.mouse-y;
+                                    root.data-line-pointer(1, self.mouse-x / self.width);
+                                } else if (event.button == PointerEventButton.left) {
+                                    if (event.kind == PointerEventKind.down) { root.data-line-pointer(0, self.mouse-x / self.width); }
+                                    else if (event.kind == PointerEventKind.up) { root.data-line-pointer(2, self.mouse-x / self.width); }
+                                    else if (event.kind == PointerEventKind.cancel) { root.data-line-pointer(3, self.mouse-x / self.width); }
+                                }
+                            }
+                            changed has-hover => { if (!self.has-hover) { root.data-line-pointer(3, 0); } }
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-top: 10px;
+            padding-bottom: 10px;
+            Rectangle {
+                horizontal-stretch: 1;
+                vertical-stretch: 1;
+                background: Theme.panel;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Theme.line;
+                VerticalLayout {
+        HorizontalLayout {
+            height: 42px;
+            padding-top: 6px;
+            padding-bottom: 4px;
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 8px;
+            Text { text: "实时曲线"; color: Theme.text; font-weight: 600; vertical-alignment: center; }
+            Button { text: root.measurement-active ? "退出测量" : "测量"; clicked => { root.measurement-toggle(); } }
+            Button { text: "复位视图"; clicked => { root.plot-reset(); } }
+            Rectangle {
+                width: 110px;
+                Button { width: 100%; height: 100%; text: "▸ 绘制设置"; clicked => { draw-settings.show(); } }
+                draw-settings := PopupWindow {
+                    x: 0px;
+                    y: parent.height + 6px;
+                    width: 360px;
+                    height: 280px;
+                    close-policy: PopupClosePolicy.close-on-click-outside;
+                    Rectangle {
+                        background: Theme.panel;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: Theme.line;
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+                            HorizontalLayout {
+                                Text { text: "绘制设置"; color: Theme.text; font-weight: 600; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; }
+                                Button { text: "收起"; clicked => { draw-settings.close(); } }
+                            }
+                            CheckBox { text: "功率曲线下方填充"; checked <=> root.fill-power; toggled => { root.plot-toggle(6); } }
+                            for name[index] in ["电压 V", "电流 A", "功率 W", "能量 Wh", "容量 Ah"] : HorizontalLayout {
+                                spacing: 4px;
+                                Text { text: name; color: Theme.text; font-size: 12px; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; }
+                                Button { text: "−"; width: 32px; clicked => { root.plot-axis(index, -0.05); } }
+                                Text { text: root.plot-multipliers[index]; width: 48px; horizontal-alignment: center; vertical-alignment: center; color: Theme.text; }
+                                Button { text: "+"; width: 32px; clicked => { root.plot-axis(index, 0.05); } }
+                            }
+                            if (root.has-temperature) : HorizontalLayout {
+                                spacing: 4px;
+                                Text { text: "温度 ℃"; color: Theme.text; font-size: 12px; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; }
+                                Button { text: "−"; width: 32px; clicked => { root.plot-axis(5, -0.05); } }
+                                Text { text: root.plot-multipliers[5]; width: 48px; horizontal-alignment: center; vertical-alignment: center; color: Theme.text; }
+                                Button { text: "+"; width: 32px; clicked => { root.plot-axis(5, 0.05); } }
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: root.recording ? "停止记录" : "开始记录"; primary: true; clicked => { root.record-clicked(); } }
+            ComboBox {
+                width: 108px;
+                model: ["原生 Max", "200 SPS", "100 SPS", "50 SPS", "10 SPS", "1 SPS"];
+                current-index: root.sample-ms == 0 ? 0 : root.sample-ms == 5 ? 1 : root.sample-ms == 10 ? 2 : root.sample-ms == 20 ? 3 : root.sample-ms == 100 ? 4 : 5;
+                selected(value) => { root.clear-widget-focus-after-combo = true; root.sample-picked([0, 5, 10, 20, 100, 1000][self.current-index]); }
+            }
+            Rectangle {
+                width: 80px;
+                // 点击“导入”直接弹 Windows 打开文件对话框，不再先经过中间弹层。
+                Button { width: 100%; height: 100%; text: root.curve-import-busy ? "读取中…" : "导入"; enabled: !root.curve-import-busy; clicked => { root.curve-import(); } }
+            }
+            Rectangle {
+                width: 80px;
+                Button { width: 100%; height: 100%; text: "导出 ▾"; clicked => { export-menu.show(); } }
+                export-menu := PopupWindow {
+                    y: parent.height + 4px;
+                    width: 124px;
+                    height: 86px;
+                    close-policy: PopupClosePolicy.close-on-click-outside;
+                    Rectangle { background: Theme.panel; border-width: 1px; border-color: Theme.line; border-radius: 6px;
+                        VerticalLayout { padding: 6px; spacing: 4px;
+                            Button { text: "导出 CSV"; clicked => { root.export-csv(); export-menu.close(); } }
+                            Button { text: "导出 RDB"; clicked => { root.export-rdb(); export-menu.close(); } }
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            padding: 12px;
+            vertical-stretch: 1;
+            min-height: 120px;
+            Rectangle {
+                background: #ffffff;
+                vertical-stretch: 1;
+                border-radius: 8px;
+                clip: true;
+
+                changed width => { root.plot-w = self.width; }
+                changed height => { root.plot-h = self.height; }
+
+                Image {
+                    source: root.chart;
+                    image-fit: fill;
+                    width: 100%;
+                    height: 100%;
+                }
+
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: crosshair;
+                    double-clicked => { if (!root.measurement-dialog-open) { root.plot-reset(); } }
+                    pointer-event(event) => {
+                        if (!root.measurement-dialog-open && event.kind == PointerEventKind.move) {
+                            root.plot-hover-x = self.mouse-x;
+                            root.plot-hover-y = self.mouse-y;
+                            root.plot-pointer(1, self.mouse-x / self.width);
+                        } else if (!root.measurement-dialog-open && event.button == PointerEventButton.left) {
+                            if (event.kind == PointerEventKind.down) { root.plot-pointer(0, self.mouse-x / self.width); }
+                            else if (event.kind == PointerEventKind.up) { root.plot-pointer(2, self.mouse-x / self.width); }
+                            else if (event.kind == PointerEventKind.cancel) { root.plot-pointer(3, self.mouse-x / self.width); }
+                        }
+                    }
+                    scroll-event(event) => { if (!root.measurement-dialog-open) { root.plot-scroll(self.mouse-x / self.width, event.delta-y / 1px); } return accept; }
+                    changed has-hover => { if (!self.has-hover) { root.plot-pointer(3, 0); } }
+                }
+
+                if (root.plot-tooltip != "") : Rectangle {
+                    x: min(parent.width - self.width - 8px, max(8px, root.plot-hover-x + 14px));
+                    y: min(parent.height - self.height - 8px, max(8px, root.plot-hover-y - self.height - 12px));
+                    width: min(260px, parent.width - 16px);
+                    height: 72px + (root.show-power ? 14px : 0px) + (root.show-energy ? 14px : 0px)
+                        + (root.show-ah ? 14px : 0px) + (root.show-temp ? 14px : 0px);
+                    background: #181c23ee;
+                    border-radius: 8px;
+                    Text { x: 10px; y: 8px; width: parent.width - 20px; height: parent.height - 16px; text: root.plot-tooltip; color: #ffffff; font-size: 12px; wrap: word-wrap; }
+                }
+
+                if (!root.has-data) : Text {
+                    text: root.empty-hint;
+                    color: #9ca3af;
+                    font-size: 15px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-top: 4px;
+            padding-bottom: 2px;
+            Rectangle {
+                height: 56px;
+                horizontal-stretch: 1;
+                background: #f8fafc;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: #e6ebf2;
+                clip: true;
+                changed width => { root.overview-w = self.width; }
+                changed height => { root.overview-h = self.height; }
+                Image { source: root.overview; image-fit: fill; width: 100%; height: 100%; }
+                if (!root.has-data) : Text {
+                    text: "开始记录后，这里显示全局范围（可拖动粗选）";
+                    color: #9ca3af;
+                    font-size: 11px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                TouchArea {
+                    width: 100%; height: 100%; mouse-cursor: pointer;
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.move) {
+                            root.overview-pointer(1, self.mouse-x / self.width);
+                        } else if (event.button == PointerEventButton.left) {
+                            if (event.kind == PointerEventKind.down) { root.overview-pointer(0, self.mouse-x / self.width); }
+                            else if (event.kind == PointerEventKind.up) { root.overview-pointer(2, self.mouse-x / self.width); }
+                            else if (event.kind == PointerEventKind.cancel) { root.overview-pointer(3, self.mouse-x / self.width); }
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            height: 32px;
+            padding-left: 20px;
+            padding-right: 20px;
+            spacing: 16px;
+            HorizontalLayout { height: 100%; spacing: 3px;
+                VerticalLayout { alignment: center; Rectangle { width: 11px; height: 3px; border-radius: 2px; background: #16a34a; } }
+                CheckBox { text: "电压 V"; checked <=> root.show-voltage; enabled: false; toggled => { root.plot-toggle(0); } }
+            }
+            HorizontalLayout { height: 100%; spacing: 3px;
+                VerticalLayout { alignment: center; Rectangle { width: 11px; height: 3px; border-radius: 2px; background: #2563eb; } }
+                CheckBox { text: "电流 A"; checked <=> root.show-current; enabled: false; toggled => { root.plot-toggle(1); } }
+            }
+            HorizontalLayout { height: 100%; spacing: 3px;
+                VerticalLayout { alignment: center; Rectangle { width: 11px; height: 3px; border-radius: 2px; background: #dc2626; } }
+                CheckBox { text: "功率 W"; checked <=> root.show-power; toggled => { root.plot-toggle(2); } }
+            }
+            HorizontalLayout { height: 100%; spacing: 3px;
+                VerticalLayout { alignment: center; Rectangle { width: 11px; height: 3px; border-radius: 2px; background: #7c3aed; } }
+                CheckBox { text: "容量 Ah"; checked <=> root.show-ah; toggled => { root.plot-toggle(4); } }
+            }
+            HorizontalLayout { height: 100%; spacing: 3px;
+                VerticalLayout { alignment: center; Rectangle { width: 11px; height: 3px; border-radius: 2px; background: #0f9d8f; } }
+                CheckBox { text: "能量 Wh"; checked <=> root.show-energy; toggled => { root.plot-toggle(3); } }
+            }
+            if (root.has-temperature) : HorizontalLayout { height: 100%; spacing: 3px;
+                VerticalLayout { alignment: center; Rectangle { width: 11px; height: 3px; border-radius: 2px; background: #d97706; } }
+                CheckBox { text: "温度 ℃"; checked <=> root.show-temp; toggled => { root.plot-toggle(5); } }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text { text: "滚轮缩放 · 拖动平移"; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+        }
+                }
+            }
+        }
+    }
+    if (root.data-line-open) : Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: #00000070;
+        TouchArea { clicked => { root.data-line-open = false; } }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: min(620px, parent.width - 40px);
+            height: min(470px, parent.height - 40px);
+            background: Theme.panel;
+            border-radius: 14px;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: "数据线 / CC 通道"; color: Theme.text; font-size: 18px; font-weight: 700; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text { text: root.cc-updated; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
+                    Button { width: 38px; height: 32px; text: "×"; clicked => { root.data-line-open = false; } }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    DataLineCell { label: "D+"; value: root.dp-voltage; horizontal-stretch: 1; }
+                    DataLineCell { label: "D−"; value: root.dm-voltage; horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    DataLineCell { label: "CC1"; value: root.cc1-voltage; horizontal-stretch: 1; }
+                    DataLineCell { label: "CC2"; value: root.cc2-voltage; horizontal-stretch: 1; }
+                }
+                Rectangle {
+                    height: 56px;
+                    background: #eef4ff;
+                    border-radius: 8px;
+                    HorizontalLayout {
+                        padding-left: 14px; padding-right: 14px;
+                        Text { text: root.cc-status; color: #1d4ed8; font-size: 14px; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                    }
+                }
+                Text { text: "CC 判定按 Type-C 规范 Rp 电压区间估算，只作参考；实际电流档位由 Source 广播的 PDO 决定。"; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+            }
+        }
+    }
+    if (root.measurement-dialog-open) : Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: #11182755;
+        TouchArea {
+            clicked => { root.measurement-dialog-close(); }
+            scroll-event(event) => { return accept; }
+        }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: min(760px, parent.width - 40px);
+            height: min(590px, parent.height - 40px);
+            background: #ffffff;
+            border-radius: 20px;
+            border-width: 1px;
+            border-color: #e1e7ef;
+            clip: true;
+            VerticalLayout {
+                padding: 22px;
+                spacing: 14px;
+                HorizontalLayout {
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text { text: "区间测量"; color: #111827; font-size: 21px; font-weight: 700; }
+                        Text { text: root.measurement-range + " · " + root.measurement-count; color: #7b8494; font-size: 13px; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "×"; width: 42px; height: 40px; clicked => { root.measurement-dialog-close(); } }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Rectangle { horizontal-stretch: 1; height: 88px; background: #f7f9fc; border-width: 1px; border-color: #e1e7ef; border-radius: 14px;
+                        VerticalLayout { padding: 14px; spacing: 4px; Text { text: "时长"; color: #788397; font-size: 13px; } Text { text: root.measurement-duration; color: #111827; font-size: 23px; font-weight: 700; } }
+                    }
+                    Rectangle { horizontal-stretch: 1; height: 88px; background: #f7f9fc; border-width: 1px; border-color: #e1e7ef; border-radius: 14px;
+                        VerticalLayout { padding: 14px; spacing: 4px; Text { text: "能量差（起点→终点）"; color: #788397; font-size: 13px; } Text { text: root.measurement-energy; color: #111827; font-size: 23px; font-weight: 700; } }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Rectangle { horizontal-stretch: 1; height: 88px; background: #f7f9fc; border-width: 1px; border-color: #e1e7ef; border-radius: 14px;
+                        VerticalLayout { padding: 14px; spacing: 4px; Text { text: "容量差"; color: #788397; font-size: 13px; } Text { text: root.measurement-capacity; color: #111827; font-size: 23px; font-weight: 700; } }
+                    }
+                    Rectangle { horizontal-stretch: 1; height: 88px; background: #f7f9fc; border-width: 1px; border-color: #e1e7ef; border-radius: 14px;
+                        VerticalLayout { padding: 14px; spacing: 4px; Text { text: "平均功率"; color: #788397; font-size: 13px; } Text { text: root.measurement-average-power; color: #111827; font-size: 23px; font-weight: 700; } }
+                    }
+                }
+                Rectangle { height: 1px; background: #e5eaf1; }
+                HorizontalLayout {
+                    height: 34px; spacing: 8px;
+                    Text { text: "项目"; color: #374151; font-size: 13px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                    Text { text: "起点"; color: #687386; font-size: 13px; width: 18%; horizontal-alignment: right; vertical-alignment: center; }
+                    Text { text: "终点"; color: #687386; font-size: 13px; width: 18%; horizontal-alignment: right; vertical-alignment: center; }
+                    Text { text: "平均 / 最大"; color: #687386; font-size: 13px; width: 31%; horizontal-alignment: right; vertical-alignment: center; }
+                }
+                for row in root.measurement-rows : VerticalLayout {
+                    spacing: 0px;
+                    HorizontalLayout {
+                        height: 38px; spacing: 8px;
+                        Text { text: row.name; color: #374151; font-size: 13px; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; }
+                        Text { text: row.start; color: #657184; font-size: 13px; width: 18%; horizontal-alignment: right; vertical-alignment: center; }
+                        Text { text: row.end; color: #657184; font-size: 13px; width: 18%; horizontal-alignment: right; vertical-alignment: center; }
+                        Text { text: row.average + " / " + row.maximum; color: #657184; font-size: 13px; width: 31%; horizontal-alignment: right; vertical-alignment: center; }
+                    }
+                    Rectangle { height: 1px; background: #edf0f5; }
+                }
+                Rectangle { vertical-stretch: 1; }
+                Text { text: "起点竖轴记为 0（相对时间），两轴之间为测量区间；平均 / 最大按区间内所有采样点统计。"; color: #818b9c; font-size: 12px; wrap: word-wrap; }
+            }
+        }
+    }
+}
+
+component DecoyTierCard inherits Rectangle {
+    in property <TierItem> item;
+    in property <int> index;
+    in property <bool> selected: false;
+    in property <bool> enabled: false;
+    callback picked(int);
+
+    height: 92px;
+    background: root.selected ? #eef5ff : #f8fafc;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Theme.blue : Theme.line;
+    border-radius: 8px;
+
+    VerticalLayout {
+        padding: 9px;
+        spacing: 2px;
+        Text { text: root.item.tag; color: root.item.adj ? Theme.amber : Theme.blue; font-size: 12px; font-weight: 600; height: 16px; }
+        Text { text: root.item.volt; color: Theme.text; font-size: 16px; font-weight: 700; height: 22px; }
+        Text { text: root.item.curr; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
+    }
+    TouchArea { enabled: root.enabled; mouse-cursor: root.enabled ? pointer : default; clicked => { root.picked(root.index); } }
+}
+
+// ───────────────────────── 诱骗页 ─────────────────────────
+component DecoyPage inherits Rectangle {
+    in property <[string]> proto-names;
+    in property <int> proto;
+    in property <int> emarker;
+    in property <[string]> emarker-model;
+    in property <bool> on;
+    in property <string> note;
+    in property <string> max-power;
+    in property <[TierItem]> tiers;
+    in property <[TierItem]> fixed-left;
+    in property <[TierItem]> fixed-right;
+    in property <[TierItem]> adjustable-left;
+    in property <[TierItem]> adjustable-right;
+    in property <[TierItem]> avs-left;
+    in property <[TierItem]> avs-right;
+    in property <int> fixed-count: 0;
+    in property <int> adjustable-count: 0;
+    in property <int> avs-count: 0;
+    in-out property <int> selected-tier: -1;
+    in-out property <int> adjust-v: 5000;
+    in-out property <int> adjust-i: 1000;
+    in-out property <string> adjust-v-text: "5000";
+    in-out property <string> adjust-i-text: "1000";
+
+    callback proto-picked(int);
+    callback emarker-picked(int);
+    callback toggle();
+    callback tier-picked(int);
+    callback adjust-picked(int, string, string);
+    callback adjust-slide-picked(int, int);
+    callback adjust-text-picked(int, string);
+
+    property <bool> clear-widget-focus-after-combo: false;
+    widget-focus-sink := FocusScope { }
+    Timer {
+        interval: 30ms;
+        running: root.clear-widget-focus-after-combo;
+        triggered => {
+            root.clear-widget-focus-after-combo = false;
+            widget-focus-sink.focus();
+        }
+    }
+    VerticalLayout {
+        padding: 12px;
+        spacing: 10px;
+
+        // 协议与诱骗启停位于页面顶端。
+        HorizontalLayout {
+            height: 36px;
+            spacing: 8px;
+            alignment: LayoutAlignment.start;
+            Text { text: "协议"; color: Theme.dim; font-size: 13px; vertical-alignment: center; }
+            ComboBox {
+                model: root.proto-names;
+                current-index: root.proto - 1;
+                enabled: !root.on;
+                selected => { root.clear-widget-focus-after-combo = true; root.proto-picked(self.current-index + 1); }
+            }
+            Text { text: "eMarker"; color: Theme.dim; font-size: 13px; vertical-alignment: center; }
+            ComboBox {
+                width: 220px;
+                horizontal-stretch: 0;
+                model: root.emarker-model;
+                current-index: root.emarker;
+                enabled: !root.on;
+                selected(value) => { root.clear-widget-focus-after-combo = true; root.emarker-picked(self.current-index); }
+            }
+            Button {
+                text: root.on ? "停止诱骗" : "开始诱骗";
+                height: 32px;
+                primary: !root.on;
+                clicked => { root.toggle(); }
+            }
+            Text {
+                text: root.note;
+                color: root.tiers.length > 0 ? Theme.green : Theme.dim;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            height: 22px;
+            spacing: 8px;
+            Text { text: root.on ? "诱骗中" : "未诱骗"; color: root.on ? Theme.amber : Theme.dim; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+            Text { text: root.proto > 0 && root.proto <= root.proto-names.length ? root.proto-names[root.proto - 1] : ""; color: Theme.text; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+            Text { text: root.max-power; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
+        }
+
+        // 档位卡片与右侧调压区。
+        HorizontalLayout {
+            spacing: 10px;
+            vertical-stretch: 1;
+        Rectangle {
+            horizontal-stretch: 6;
+            background: Theme.panel;
+            border-radius: 8px;
+            clip: true;
+
+            ScrollView {
+            VerticalLayout {
+                padding: 10px;
+                spacing: 8px;
+                if (root.fixed-count > 0) : Text {
+                    text: "固定档 Fix / EPR · " + root.fixed-count;
+                    color: Theme.dim;
+                    font-size: 12px;
+                    font-weight: 600;
+                    height: 18px;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        spacing: 8px;
+                        for t[idx] in root.fixed-left: DecoyTierCard {
+                            item: t;
+                            index: t.index;
+                            selected: root.selected-tier == t.index;
+                            enabled: root.on;
+                            picked(n) => {
+                                root.selected-tier = n;
+                                root.tier-picked(n);
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 8px;
+                        for t[idx] in root.fixed-right: DecoyTierCard {
+                            item: t;
+                            index: t.index;
+                            selected: root.selected-tier == t.index;
+                            enabled: root.on;
+                            picked(n) => {
+                                root.selected-tier = n;
+                                root.tier-picked(n);
+                            }
+                        }
+                    }
+                }
+                if (root.adjustable-count > 0) : Text {
+                    text: (root.proto == 8 ? "UFCS 可调档位" : "可调 PPS") + " · " + root.adjustable-count;
+                    color: Theme.dim;
+                    font-size: 12px;
+                    font-weight: 600;
+                    height: 18px;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        spacing: 8px;
+                        for t[idx] in root.adjustable-left: DecoyTierCard {
+                            item: t;
+                            index: t.index;
+                            selected: root.selected-tier == t.index;
+                            enabled: root.on;
+                            picked(n) => {
+                                root.selected-tier = n;
+                                root.tier-picked(n);
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 8px;
+                        for t[idx] in root.adjustable-right: DecoyTierCard {
+                            item: t;
+                            index: t.index;
+                            selected: root.selected-tier == t.index;
+                            enabled: root.on;
+                            picked(n) => {
+                                root.selected-tier = n;
+                                root.tier-picked(n);
+                            }
+                        }
+                    }
+                }
+                if (root.avs-count > 0) : Text {
+                    text: "AVS 可调电压（EPR） · " + root.avs-count;
+                    color: Theme.dim;
+                    font-size: 12px;
+                    font-weight: 600;
+                    height: 18px;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        spacing: 8px;
+                        for t[idx] in root.avs-left: DecoyTierCard {
+                            item: t;
+                            index: t.index;
+                            selected: root.selected-tier == t.index;
+                            enabled: root.on;
+                            picked(n) => {
+                                root.selected-tier = n;
+                                root.tier-picked(n);
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 8px;
+                        for t[idx] in root.avs-right: DecoyTierCard {
+                            item: t;
+                            index: t.index;
+                            selected: root.selected-tier == t.index;
+                            enabled: root.on;
+                            picked(n) => {
+                                root.selected-tier = n;
+                                root.tier-picked(n);
+                            }
+                        }
+                    }
+                }
+            }
+            }
+        }
+        Rectangle {
+            width: 40%;
+            vertical-stretch: 1;
+            min-height: 0px;
+            background: Theme.panel;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 14px;
+                spacing: 10px;
+                Text { text: root.selected-tier >= 0 && root.selected-tier < root.tiers.length ? "调压设置  " + root.tiers[root.selected-tier].tag : "调压设置"; color: Theme.text; font-size: 15px; font-weight: 600; height: 24px; }
+                HorizontalLayout {
+                    Text { text: "电压"; color: Theme.dim; font-size: 13px; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text { text: root.selected-tier >= 0 && root.selected-tier < root.tiers.length ? root.tiers[root.selected-tier].voltage-range : ""; color: Theme.dim; font-size: 12px; }
+                }
+                HorizontalLayout {
+                    LineEdit { text <=> root.adjust-v-text; enabled: root.on && root.selected-tier >= 0 && root.selected-tier < root.tiers.length && root.tiers[root.selected-tier].adj; horizontal-stretch: 1; accepted(text) => { root.adjust-text-picked(0, text); } }
+                    Text { text: "mV"; color: Theme.dim; vertical-alignment: center; }
+                }
+                Slider {
+                    enabled: root.on && root.selected-tier >= 0 && root.selected-tier < root.tiers.length && root.tiers[root.selected-tier].adj;
+                    minimum: root.selected-tier >= 0 && root.selected-tier < root.tiers.length ? root.tiers[root.selected-tier].vmin : 0;
+                    maximum: root.selected-tier >= 0 && root.selected-tier < root.tiers.length ? root.tiers[root.selected-tier].vmax : 50000;
+                    value: root.adjust-v;
+                    changed(value) => { root.adjust-slide-picked(0, round(value)); }
+                }
+                HorizontalLayout {
+                    Text { text: "电流"; color: Theme.dim; font-size: 13px; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text { text: root.selected-tier >= 0 && root.selected-tier < root.tiers.length ? root.tiers[root.selected-tier].current-range : ""; color: Theme.dim; font-size: 12px; }
+                }
+                HorizontalLayout {
+                    LineEdit { text <=> root.adjust-i-text; enabled: root.on && root.selected-tier >= 0 && root.selected-tier < root.tiers.length && root.tiers[root.selected-tier].adj && !root.tiers[root.selected-tier].no-current; horizontal-stretch: 1; accepted(text) => { root.adjust-text-picked(1, text); } }
+                    Text { text: "mA"; color: Theme.dim; vertical-alignment: center; }
+                }
+                Slider {
+                    enabled: root.on && root.selected-tier >= 0 && root.selected-tier < root.tiers.length && root.tiers[root.selected-tier].adj && !root.tiers[root.selected-tier].no-current;
+                    minimum: root.selected-tier >= 0 && root.selected-tier < root.tiers.length ? root.tiers[root.selected-tier].imin : 0;
+                    maximum: root.selected-tier >= 0 && root.selected-tier < root.tiers.length ? root.tiers[root.selected-tier].imax : 10000;
+                    value: root.adjust-i;
+                    changed(value) => { root.adjust-slide-picked(1, round(value)); }
+                }
+                Button {
+                    text: "下发当前设置";
+                    enabled: root.on && root.selected-tier >= 0 && root.selected-tier < root.tiers.length && root.tiers[root.selected-tier].adj;
+                    primary: true;
+                    clicked => { root.adjust-picked(root.selected-tier, root.adjust-v-text, root.adjust-i-text); }
+                }
+                Text { text: root.selected-tier < 0 ? "点击可调 PPS / AVS 档后调整参数；固定档点击后直接下发" : "范围与电流步进以设备上报的档位表为准"; color: Theme.dim; font-size: 11px; wrap: word-wrap; }
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+        }
+    }
+}
+
+// ───────────────────────── 检测页 ─────────────────────────
+component DetectPage inherits Rectangle {
+    in property <int> mode: 1;
+    in property <int> emarker: 0;
+    in property <[string]> emarker-model: ["NO eMarker", "zimi 50V 5A (IN)"];
+    in property <bool> on: false;
+    in property <bool> done: false;
+    in property <bool> export-enabled: false;
+    in property <string> export-note: "";
+    in property <string> note: "";
+    in property <[DetTile]> left;
+    in property <[DetTile]> right;
+    in property <bool> detail-open: false;
+    in property <string> detail-title: "";
+    in property <string> detail-note: "";
+    in property <[DetDetailItem]> detail-items;
+
+    in property <bool> power-bank;
+    in property <bool> auto-pe;
+    callback options-picked(bool, bool);
+    callback emarker-picked(int);
+    callback mode-picked(int);
+    callback toggle();
+    callback export-image();
+    callback tile-picked(string);
+    callback detail-close();
+
+    property <bool> clear-widget-focus-after-combo: false;
+    widget-focus-sink := FocusScope { }
+    Timer {
+        interval: 30ms;
+        running: root.clear-widget-focus-after-combo;
+        triggered => {
+            root.clear-widget-focus-after-combo = false;
+            widget-focus-sink.focus();
+        }
+    }
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+
+        Rectangle {
+            height: 46px;
+            background: Theme.panel;
+            border-radius: 8px;
+            HorizontalLayout {
+            spacing: 8px;
+            padding-left: 10px;
+            padding-right: 10px;
+            Text { text: "检测参数"; color: Theme.text; font-size: 14px; font-weight: 600; vertical-alignment: center; }
+            Text { text: "PD 模式"; color: Theme.dim; font-size: 13px; vertical-alignment: center; }
+            ComboBox {
+                width: 150px;
+                horizontal-stretch: 0;
+                model: ["自动", "PD3.0&PD3.2", "PD3.1", "私有PPS"];
+                current-index: root.mode - 1;
+                enabled: !root.on;
+                selected(value) => { root.clear-widget-focus-after-combo = true; root.mode-picked(self.current-index + 1); }
+            }
+            Text { text: "eMarker"; color: Theme.dim; font-size: 13px; vertical-alignment: center; }
+            ComboBox {
+                width: 220px;
+                horizontal-stretch: 0;
+                model: root.emarker-model;
+                current-index: root.emarker;
+                enabled: !root.on;
+                selected(value) => { root.clear-widget-focus-after-combo = true; root.emarker-picked(self.current-index); }
+            }
+            CheckBox { text: "充电宝"; checked: root.power-bank; enabled: !root.on; toggled => { root.options-picked(self.checked, root.auto-pe); } }
+            CheckBox { text: "自动 PE"; checked: root.auto-pe; enabled: !root.on; toggled => { root.options-picked(root.power-bank, self.checked); } }
+            VerticalLayout { height: 100%; alignment: center;
+                Button { text: root.on ? "停止检测" : "开始检测"; width: 92px; height: 32px; primary: !root.on; clicked => { root.toggle(); } }
+            }
+            VerticalLayout { height: 100%; alignment: center;
+                Button { text: "导出图片"; enabled: root.export-enabled; width: 92px; height: 32px; clicked => { root.export-image(); } }
+            }
+            Text {
+                text: root.note;
+                color: root.done ? Theme.green : Theme.dim;
+                font-size: 12px;
+                horizontal-stretch: 1;
+                horizontal-alignment: TextHorizontalAlignment.right;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            }
+        }
+        Rectangle {
+            background: Theme.panel;
+            border-radius: 8px;
+            clip: true;
+
+            VerticalLayout {
+                padding: 10px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    for t in root.left : Rectangle {
+                        horizontal-stretch: 1;
+                        min-width: 70px;
+                        height: 42px;
+                        background: Theme.sel;
+                        border-radius: 8px;
+                        HorizontalLayout {
+                            padding-left: 9px;
+                            padding-right: 7px;
+                            Text { text: t.name; color: t.tint; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                        Text { text: t.val; color: Theme.text; font-size: 12px; vertical-alignment: center; }
+                        }
+                        TouchArea { enabled: t.val != "未检测"; mouse-cursor: t.val != "未检测" ? pointer : default; clicked => { root.tile-picked(t.key); } }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    for t in root.right : Rectangle {
+                        min-width: 70px;
+                        horizontal-stretch: 1;
+                        height: 42px;
+                        background: Theme.sel;
+                        border-radius: 8px;
+                        HorizontalLayout {
+                            padding-left: 9px;
+                            padding-right: 7px;
+                            Text { text: t.name; color: t.tint; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Text { text: t.val; color: Theme.text; font-size: 12px; vertical-alignment: center; }
+                        }
+                        TouchArea { enabled: t.val != "未检测"; mouse-cursor: t.val != "未检测" ? pointer : default; clicked => { root.tile-picked(t.key); } }
+                    }
+                }
+            }
+        }
+        Text { text: root.left.length == 0 ? "未开始：点「开始检测」读取对端协议能力" : ""; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
+        // 导出结果提示放到协议项目下面，避免挤掉上方协议卡片区。
+        Text {
+            text: root.export-note;
+            color: Theme.dim;
+            font-size: 11px;
+            height: root.export-note == "" ? 0px : 20px;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+    if (root.detail-open) : Rectangle {
+        background: #00000070; x: 0px; y: 0px; width: parent.width; height: parent.height;
+        TouchArea { clicked => { root.detail-close(); } }
+        Rectangle {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: min(620px, parent.width - 40px); height: min(520px, parent.height - 40px);
+            background: Theme.panel; border-radius: 10px; border-width: 1px; border-color: Theme.line;
+            VerticalLayout {
+                padding: 16px; spacing: 10px;
+                HorizontalLayout {
+                    Text { text: root.detail-title; color: Theme.text; font-size: 16px; font-weight: 700; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "关闭"; clicked => { root.detail-close(); } }
+                }
+                Text { text: root.detail-note; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+                ScrollView {
+                    VerticalLayout {
+                        spacing: 4px;
+                        for row[idx] in root.detail-items : Rectangle {
+                            height: row.value == "" ? 30px : 36px;
+                            background: row.value == "" ? transparent : (Math.mod(idx, 2) == 0 ? Theme.sel : transparent);
+                            if (row.value == "") : HorizontalLayout {
+                                padding-left: 8px; padding-right: 8px;
+                                Text { text: row.label; color: Theme.blue; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+                            }
+                            if (row.value != "") : HorizontalLayout {
+                                padding-left: 8px; padding-right: 8px; spacing: 10px;
+                                Text { text: row.label; color: Theme.blue; font-size: 12px; width: 24%; vertical-alignment: center; }
+                                Text { text: row.value; color: Theme.text; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ───────────────────────── 设备信息页 ─────────────────────────
+component InfoRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <color> value-color: Theme.text;
+    spacing: 8px;
+    height: 25px;
+    Text { text: root.label; color: Theme.dim; font-size: 12px; width: 78px; vertical-alignment: center; }
+    Text { text: root.value == "" ? "—" : root.value; color: root.value-color; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; wrap: word-wrap; }
+}
+
+export struct FileActionItem {
+    title: string,
+    path: string,
+}
+
+component InfoPage inherits Rectangle {
+    in property <string> connection-state;
+    in property <string> device-model;
+    in property <string> serial-number;
+    in property <string> start-parameters;
+    in property <string> info-crc;
+    in property <string> raw-info;
+    in property <string> firmware-version;
+    in property <string> hardware-version;
+    in property <string> total-frames;
+    in property <string> measurement-frames;
+    in property <string> dropped-frames;
+    in property <string> bad-crc-frames;
+    in property <string> voltage-range;
+    in property <string> current-range;
+    in property <string> peak-power;
+    in property <[OfflineFileItem]> offline-files;
+    in property <string> offline-note;
+    in property <bool> offline-enabled: false;
+    in property <string> warnings;
+    in property <bool> advanced-unlocked: false;
+    in-out property <string> advanced-input: "";
+    in property <string> operation-log: "";
+    in property <string> runtime-log: "";
+    in property <[FileActionItem]> file-actions;
+    in property <string> export-dir-current: "";
+    in property <string> export-dir-note: "";
+    callback advanced-unlock();
+    callback advanced-lock();
+    callback export-dir-choose();
+    callback safety-prompt-toggle(bool);
+    in-out property <bool> safety-prompt-enabled: true;
+    callback operation-log-copy();
+    callback operation-log-clear();
+    callback runtime-log-copy();
+    callback runtime-log-clear();
+    callback file-action-open(int);
+    callback offline-list();
+    callback offline-fetch(int);
+
+    ScrollView {
+        vertical-stretch: 1;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        Rectangle {
+            height: 54px;
+            background: Theme.panel;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.line;
+            HorizontalLayout {
+                padding-left: 16px; padding-right: 12px; spacing: 12px;
+                VerticalLayout {
+                    spacing: 1px; alignment: LayoutAlignment.center;
+                    Text { text: "设备与会话信息"; color: Theme.text; font-size: 18px; font-weight: 700; }
+                    Text { text: "连接状态与设备运行概览"; color: Theme.dim; font-size: 11px; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Rectangle {
+                    width: 130px; height: 30px;
+                    background: root.connection-state == "未连接" ? #f1f5f9 : #ecfdf5;
+                    border-radius: 15px;
+                    Text { text: root.connection-state; color: root.connection-state == "未连接" ? #64748b : #15803d; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+        }
+        Rectangle {
+            height: 78px;
+            background: Theme.panel; border-radius: 8px;
+            border-width: 1px; border-color: Theme.line;
+            HorizontalLayout {
+                padding-left: 14px; padding-right: 12px; spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: LayoutAlignment.center;
+                    spacing: 2px;
+                    Text { text: "默认导出目录"; color: Theme.text; font-size: 13px; font-weight: 600; }
+                    Text { text: root.export-dir-current; color: Theme.dim; font-size: 11px; overflow: elide; }
+                    Text { text: root.export-dir-note == "" ? "修改后已有文件不会自动移动，请自行处理旧文件。" : root.export-dir-note; color: root.export-dir-note == "" ? Theme.dim : Theme.red; font-size: 11px; wrap: word-wrap; }
+                }
+                Button { text: "修改目录…"; width: 104px; clicked => { root.export-dir-choose(); } }
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Rectangle {
+                background: Theme.panel; border-radius: 8px; horizontal-stretch: 1;
+                VerticalLayout {
+                    padding: 14px; spacing: 8px;
+                    Text { text: "设备身份"; color: Theme.text; font-size: 15px; font-weight: 600; height: 22px; }
+                    InfoRow { label: "型号"; value: root.device-model; }
+                    InfoRow { label: "序列号"; value: root.serial-number; }
+                    InfoRow { label: "固件版本"; value: root.firmware-version; }
+                    InfoRow { label: "硬件版本"; value: root.hardware-version; }
+                    if (root.advanced-unlocked) : InfoRow { label: "启动参数"; value: root.start-parameters; }
+                    if (root.advanced-unlocked) : InfoRow { label: "INFO 校验"; value: root.info-crc; }
+                }
+            }
+            Rectangle {
+                background: Theme.panel; border-radius: 8px; horizontal-stretch: 1;
+                VerticalLayout {
+                    padding: 14px; spacing: 8px;
+                    Text { text: "当前会话统计"; color: Theme.text; font-size: 15px; font-weight: 600; height: 22px; }
+                    if (root.advanced-unlocked) : InfoRow { label: "接收帧"; value: root.total-frames; }
+                    if (root.advanced-unlocked) : InfoRow { label: "测量帧"; value: root.measurement-frames; }
+                    if (root.advanced-unlocked) : InfoRow { label: "序号丢帧"; value: root.dropped-frames; value-color: root.dropped-frames == "0" ? Theme.green : Theme.red; }
+                    if (root.advanced-unlocked) : InfoRow { label: "CRC 错误"; value: root.bad-crc-frames; value-color: root.bad-crc-frames == "0" ? Theme.green : Theme.red; }
+                    if (root.advanced-unlocked) : InfoRow { label: "VBUS 范围"; value: root.voltage-range; }
+                    if (root.advanced-unlocked) : InfoRow { label: "IBUS 范围"; value: root.current-range; }
+                    if (root.advanced-unlocked) : InfoRow { label: "峰值功率"; value: root.peak-power; }
+                    if (!root.advanced-unlocked) : Text { text: "解锁高级设置后显示帧计数、丢帧、CRC 和量程统计"; color: Theme.dim; font-size: 12px; wrap: word-wrap; vertical-stretch: 1; vertical-alignment: center; }
+                }
+            }
+        }
+        Rectangle {
+            height: 168px;
+            background: Theme.panel; border-radius: 8px; clip: true;
+            VerticalLayout {
+                padding: 10px; spacing: 6px;
+                HorizontalLayout {
+                    Text { text: "设备离线记录"; color: Theme.text; font-size: 14px; font-weight: 600; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "读取文件列表"; enabled: root.offline-enabled; clicked => { root.offline-list(); } }
+                }
+                Text { text: root.offline-note == "" ? "读取设备 data/ 文件目录" : root.offline-note; color: Theme.dim; font-size: 11px; }
+                ScrollView {
+                    VerticalLayout {
+                        for f[idx] in root.offline-files : Rectangle {
+                            height: 30px; background: Theme.bg; border-radius: 4px;
+                            HorizontalLayout {
+                                padding-left: 8px; padding-right: 6px; spacing: 8px;
+                                Text { text: f.name; color: Theme.text; vertical-alignment: center; }
+                                Text { text: f.details; color: Theme.dim; vertical-alignment: center; horizontal-stretch: 1; }
+                                Button { text: "读取并导出 CSV"; clicked => { root.offline-fetch(idx); } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            height: 170px;
+            background: Theme.panel; border-radius: 8px; clip: true;
+            VerticalLayout {
+                padding: 10px; spacing: 6px;
+                HorizontalLayout {
+                    Text { text: "文件动作日志"; color: Theme.text; font-size: 14px; font-weight: 600; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text { text: "导入 / 导出"; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+                }
+                ScrollView {
+                    VerticalLayout {
+                        spacing: 4px;
+                        for action[idx] in root.file-actions : Rectangle {
+                            height: 32px; background: Theme.bg; border-radius: 4px;
+                            HorizontalLayout {
+                                padding-left: 8px; padding-right: 6px; spacing: 8px;
+                                VerticalLayout {
+                                    spacing: 0px; horizontal-stretch: 1;
+                                    Text { text: action.title; color: Theme.text; font-size: 11px; vertical-alignment: center; }
+                                    Text { text: action.path; color: Theme.dim; font-size: 10px; overflow: elide; vertical-alignment: center; }
+                                }
+                                Button { text: "在文件夹中显示"; width: 104px; clicked => { root.file-action-open(idx); } }
+                            }
+                        }
+                        if (root.file-actions.length == 0) : Text { text: "暂无导入导出文件动作"; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+                    }
+                }
+            }
+        }
+        if (root.advanced-unlocked) : Rectangle {
+            background: Theme.panel; border-radius: 8px; vertical-stretch: 1; clip: true;
+            VerticalLayout {
+                padding: 14px; spacing: 8px;
+                Text { text: "最近诊断信息"; color: Theme.text; font-size: 15px; font-weight: 600; height: 22px; }
+                ScrollView {
+                    VerticalLayout {
+                        Text { text: root.warnings == "" ? "当前会话没有告警。" : root.warnings; color: root.warnings == "" ? Theme.dim : Theme.red; font-size: 12px; wrap: word-wrap; }
+                        Text { text: "INFO 原始帧：" + root.raw-info; color: Theme.dim; font-size: 11px; wrap: word-wrap; }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            background: Theme.panel; border-radius: 8px; height: 46px;
+            HorizontalLayout {
+                padding: 8px; spacing: 8px;
+                Text { text: "高级设置"; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                LineEdit {
+                    text <=> root.advanced-input;
+                    horizontal-stretch: 1;
+                    enabled: !root.advanced-unlocked;
+                    input-type: root.advanced-input.starts-with("susu") ? InputType.password : InputType.text;
+                    accepted => { root.advanced-unlock(); }
+                }
+                Button { text: root.advanced-unlocked ? "已解锁" : "解锁"; enabled: !root.advanced-unlocked; clicked => { root.advanced-unlock(); } }
+                if (root.advanced-unlocked) : Button { text: "锁定"; clicked => { root.advanced-lock(); } }
+            }
+        }
+        if (root.advanced-unlocked) : HorizontalLayout {
+            spacing: 12px;
+            Rectangle {
+                background: Theme.panel; border-radius: 8px; horizontal-stretch: 1; vertical-stretch: 1;
+                VerticalLayout {
+                    padding: 12px; spacing: 6px;
+                    HorizontalLayout {
+                        Text { text: "操作记录"; color: Theme.text; font-size: 14px; font-weight: 600; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        Button { text: "复制"; clicked => { root.operation-log-copy(); } }
+                        Button { text: "清空"; clicked => { root.operation-log-clear(); } }
+                    }
+                    ScrollView { VerticalLayout { Text { text: root.operation-log == "" ? "暂无操作记录" : root.operation-log; color: Theme.dim; font-size: 11px; wrap: word-wrap; } } }
+                }
+            }
+            Rectangle {
+                background: Theme.panel; border-radius: 8px; horizontal-stretch: 1; vertical-stretch: 1;
+                VerticalLayout {
+                    padding: 12px; spacing: 6px;
+                    HorizontalLayout {
+                        Text { text: "运行日志"; color: Theme.text; font-size: 14px; font-weight: 600; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        Button { text: "复制"; clicked => { root.runtime-log-copy(); } }
+                        Button { text: "清空"; clicked => { root.runtime-log-clear(); } }
+                    }
+                    ScrollView { VerticalLayout { Text { text: root.runtime-log == "" ? "暂无运行日志" : root.runtime-log; color: Theme.dim; font-size: 11px; wrap: word-wrap; } } }
+                }
+            }
+        }
+        if (root.advanced-unlocked) : Rectangle {
+            background: Theme.panel; border-radius: 8px;
+            HorizontalLayout {
+                padding: 10px; spacing: 10px;
+                Text { text: "每天首次进入协议诱骗/协议检测页前提醒移除端口设备"; color: Theme.text; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                Rectangle { horizontal-stretch: 1; }
+                CheckBox {
+                    text: root.safety-prompt-enabled ? "已开启" : "已关闭";
+                    checked <=> root.safety-prompt-enabled;
+                    toggled => { root.safety-prompt-toggle(self.checked); }
+                }
+            }
+        }
+    }
+    }
+}
+
+// ───────────────────────── 报文页 ─────────────────────────
+component MessagesPage inherits Rectangle {
+    in property <[MessageItem]> messages;
+    in property <bool> capturing: false;
+    in property <bool> hide-good-crc: true;
+    in property <int> capture-mode: 0;
+    in property <string> capture-note: "";
+    in property <bool> pdo-open: false;
+    in property <bool> pdo-can-query: false;
+    in property <bool> pdo-querying: false;
+    in property <[PdoItem]> pdo-items;
+    in property <string> pdo-summary: "";
+    in property <string> pdo-raw: "";
+    in property <string> pdo-note: "";
+    in property <string> selected-message-number: "";
+    in property <string> selected-message-detail: "";
+    in property <string> selected-message-title: "";
+    in property <[DetDetailItem]> selected-message-fields;
+    in property <[MessageDetailRow]> selected-message-rows;
+    in-out property <string> rpd-path: "";
+    callback capture-toggle();
+    callback capture-clear();
+    callback pdo-query();
+    callback pdo-close();
+    callback rpd-export();
+    callback pd-csv-export();
+    callback rpd-import(string);
+    callback pd-csv-import(string);
+    callback hide-good-crc-changed(bool);
+    callback capture-mode-picked(int);
+    callback message-picked(string);
+
+    property <bool> clear-widget-focus-after-combo: false;
+    widget-focus-sink := FocusScope { }
+    Timer {
+        interval: 30ms;
+        running: root.clear-widget-focus-after-combo;
+        triggered => {
+            root.clear-widget-focus-after-combo = false;
+            widget-focus-sink.focus();
+        }
+    }
+    VerticalLayout {
+        padding: 12px;
+        spacing: 6px;
+        HorizontalLayout {
+            height: 34px;
+            spacing: 8px;
+            ComboBox {
+                model: ["PD", "UFCS", "SVOOC（实验）", "SCP（实验）"];
+                width: 148px;
+                current-index: root.capture-mode;
+                selected => { root.clear-widget-focus-after-combo = true; root.capture-mode-picked(self.current-index); }
+            }
+            Button {
+                text: root.capturing ? "停止抓包" : "开始抓包";
+                clicked => { root.capture-toggle(); }
+            }
+            Button {
+                text: "清空";
+                clicked => { root.capture-clear(); }
+            }
+            Button {
+                text: root.pdo-querying ? "PDO 查询中…" : "查询 PDO 表";
+                enabled: root.pdo-can-query && root.capture-mode == 0 && !root.pdo-querying;
+                clicked => { root.pdo-query(); }
+            }
+            CheckBox {
+                text: "屏蔽 GoodCRC";
+                checked: root.hide-good-crc;
+                toggled => { root.hide-good-crc-changed(self.checked); }
+            }
+            Text {
+                text: root.capturing ? ["PD", "UFCS", "SVOOC 实验", "SCP 实验"][root.capture-mode] + " · 正在捕获" : ["PD", "UFCS", "SVOOC 实验", "SCP 实验"][root.capture-mode] + " · 已停止";
+                color: root.capturing ? Theme.green : Theme.dim;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: "导入 RPD"; enabled: !root.capturing; clicked => { root.rpd-import(""); } }
+            Button { text: "导入 CSV"; enabled: !root.capturing; clicked => { root.pd-csv-import(""); } }
+            Button { text: "导出 RPD"; enabled: !root.capturing && root.capture-mode == 0; clicked => { root.rpd-export(); } }
+            Button { text: "导出 CSV"; enabled: !root.capturing; clicked => { root.pd-csv-export(); } }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle {
+                horizontal-stretch: 2;
+                background: Theme.panel;
+                border-radius: 8px;
+                clip: true;
+                VerticalLayout {
+                    HorizontalLayout {
+                        height: 30px;
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        Text { text: "#"; color: Theme.dim; font-size: 11px; width: 6%; }
+                        Text { text: "SOP"; color: Theme.dim; font-size: 11px; width: 8%; }
+                        Text { text: "Msg"; color: Theme.dim; font-size: 11px; width: 24%; }
+                        Text { text: "ID"; color: Theme.dim; font-size: 11px; width: 8%; }
+                        Text { text: "方向"; color: Theme.dim; font-size: 11px; width: 17%; }
+                        Text { text: "耗时"; color: Theme.dim; font-size: 11px; width: 17%; }
+                        Text { text: "VBUS/IBUS"; color: Theme.dim; font-size: 11px; }
+                    }
+                    ScrollView {
+                        VerticalLayout {
+                            padding: 6px;
+                            spacing: 2px;
+                            for m[idx] in root.messages : Rectangle {
+                                height: 28px;
+                                background: m.number == root.selected-message-number ? #dbeafe : (Math.mod(idx, 2) == 0 ? Theme.sel : transparent);
+                                HorizontalLayout {
+                                    padding-left: 6px;
+                                    Text { text: m.number; color: Theme.dim; font-size: 10px; width: 6%; vertical-alignment: center; }
+                                    Text { text: m.sop; color: Theme.dim; font-size: 11px; width: 8%; vertical-alignment: center; }
+                                    Text { text: m.short-name; color: m.tint; font-size: 11px; width: 24%; vertical-alignment: center; overflow: elide; }
+                                    Text { text: m.message-id; color: Theme.dim; font-size: 10px; width: 8%; vertical-alignment: center; }
+                                    Text { text: m.direction-label; color: Theme.dim; font-size: 10px; width: 17%; vertical-alignment: center; }
+                                    Text { text: m.elapsed; color: Theme.dim; font-size: 10px; width: 17%; vertical-alignment: center; }
+                                    Text { text: m.voltage == "—" ? "—" : m.voltage + " " + m.current; color: Theme.dim; font-size: 10px; vertical-alignment: center; overflow: elide; }
+                                }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.message-picked(m.number); } }
+                            }
+                            if (root.messages.length == 0) : Text {
+                                text: root.capturing ? "等待协议报文…" : "开始抓包后等待有效协议帧";
+                                color: Theme.dim;
+                                font-size: 13px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 300px;
+                background: Theme.panel;
+                border-radius: 8px;
+                clip: true;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 8px;
+                    Text { text: "报文解析详情"; color: Theme.text; font-size: 14px; font-weight: 600; height: 24px; }
+                    if (root.selected-message-fields.length == 0) : Text {
+                        text: "点击左侧报文查看解析详情";
+                        color: Theme.dim;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    if (root.selected-message-fields.length > 0) : ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            padding-bottom: 6px;
+                            spacing: 2px;
+                            Text { text: root.selected-message-title; color: Theme.text; font-size: 14px; font-weight: 700; wrap: word-wrap; }
+                            for row[idx] in root.selected-message-rows : VerticalLayout {
+                                spacing: 0px;
+                                if (row.section != "") : HorizontalLayout {
+                                    height: 30px;
+                                    padding-left: 1px;
+                                    padding-right: 1px;
+                                    spacing: 7px;
+                                    VerticalLayout { alignment: center; Rectangle { width: 3px; height: 14px; background: Theme.blue; border-radius: 1.5px; } }
+                                    Text { text: row.section; color: Theme.text; font-size: 11px; font-weight: 700; height: 100%; vertical-alignment: center; }
+                                    VerticalLayout { horizontal-stretch: 1; alignment: center; Rectangle { height: 1px; background: Theme.line; } }
+                                }
+                                detail-row := Rectangle {
+                                    property <length> label-w: max(46px, min(220px, row.label-width * 1px));
+                                    property <float> value-cap: max(8, row.wide
+                                        ? (self.width - 24px - self.label-w) / 6px
+                                        : ((self.width - 39px) / 2 - self.label-w - 5px) / 6px);
+                                    min-height: row.badge != "" ? 42px : max(30px, ceil(row.units / self.value-cap) * 18px + 12px);
+                                    background: Math.mod(idx, 2) == 0 ? #f8fafc : #ffffff;
+                                    border-radius: 4px;
+                                    if (row.badge != "") : HorizontalLayout {
+                                        padding-left: 7px; padding-right: 7px; padding-top: 6px; padding-bottom: 6px;
+                                        spacing: 10px;
+                                        Rectangle {
+                                            width: max(64px, min(280px, (row.label-width + 18) * 1px));
+                                            height: 28px;
+                                            background: Theme.blue;
+                                            border-radius: 14px;
+                                            Text { text: row.badge; color: #ffffff; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                        }
+                                        Text { text: row.badge-detail; color: Theme.text; font-size: 13px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                                    }
+                                    if (row.wide && row.badge == "") : HorizontalLayout {
+                                        padding-left: 7px; padding-right: 7px; padding-top: 4px; padding-bottom: 4px;
+                                        spacing: 10px;
+                                        Text { text: row.left-label; color: Theme.dim; font-size: 11px; font-weight: 600; width: detail-row.label-w; vertical-alignment: center; }
+                                        Text { text: row.left-value; color: Theme.text; font-size: 11px; horizontal-stretch: 1; wrap: word-wrap; }
+                                    }
+                                    if (!row.wide && row.badge == "") : HorizontalLayout {
+                                        padding-left: 7px; padding-right: 7px; padding-top: 4px; padding-bottom: 4px;
+                                        spacing: 12px;
+                                        HorizontalLayout {
+                                            horizontal-stretch: 1; spacing: 5px;
+                                            Text { text: row.left-label; color: Theme.dim; font-size: 11px; font-weight: 600; width: detail-row.label-w; vertical-alignment: center; }
+                                            Text { text: row.left-value; color: Theme.text; font-size: 11px; horizontal-stretch: 1; wrap: word-wrap; }
+                                        }
+                                        Rectangle { width: 1px; background: Theme.line; }
+                                        HorizontalLayout {
+                                            horizontal-stretch: 1; spacing: 5px;
+                                            Text { text: row.right-label; color: Theme.dim; font-size: 11px; font-weight: 600; width: detail-row.label-w; vertical-alignment: center; }
+                                            Text { text: row.right-value; color: Theme.text; font-size: 11px; horizontal-stretch: 1; wrap: word-wrap; }
+                                        }
+                                    }
+                                }
+                                Rectangle { height: 1px; background: #e8edf4; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (root.pdo-open) : Rectangle {
+            background: #00000070;
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            TouchArea { clicked => { root.pdo-close(); } }
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: min(620px, parent.width - 40px);
+                height: min(520px, parent.height - 40px);
+                background: Theme.panel; border-radius: 10px; border-width: 1px; border-color: Theme.line;
+                VerticalLayout {
+                    padding: 16px; spacing: 10px;
+                    HorizontalLayout {
+                        Text { text: root.pdo-querying ? "PDO 表 · 查询中" : "PDO 表"; color: Theme.text; font-size: 16px; font-weight: 700; }
+                        Rectangle { horizontal-stretch: 1; }
+                        Button { text: "关闭"; clicked => { root.pdo-close(); } }
+                    }
+                    Text { text: root.pdo-summary; color: Theme.dim; font-size: 12px; }
+                    Text { text: root.pdo-note; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+                    ScrollView {
+                        VerticalLayout {
+                            spacing: 4px;
+                            for p[idx] in root.pdo-items : Rectangle {
+                                height: 34px; background: Math.mod(idx, 2) == 0 ? Theme.sel : transparent;
+                                HorizontalLayout {
+                                    padding-left: 8px; padding-right: 8px; spacing: 8px;
+                                    Text { text: p.tag; color: Theme.blue; font-size: 12px; width: 18%; vertical-alignment: center; }
+                                    Text { text: p.summary; color: Theme.text; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; }
+                                    Text { text: p.watts; color: Theme.red; font-size: 12px; width: 15%; horizontal-alignment: right; vertical-alignment: center; }
+                                }
+                            }
+                            if (root.pdo-items.length == 0) : Text {
+                                text: root.pdo-querying ? "正在等待设备回包…" : "尚无 PDO 回包，请确认设备已连接。";
+                                color: Theme.dim; font-size: 13px; vertical-alignment: center; horizontal-alignment: center;
+                            }
+                        }
+                    }
+                    Text { text: "原始帧：" + root.pdo-raw; color: Theme.dim; font-size: 10px; wrap: word-wrap; }
+                }
+            }
+        }
+    }
+
+// ───────────────────────── 主窗口 ─────────────────────────
+export component MainWindow inherits Window {
+    // 实时
+    in-out property <bool> measurement-dialog-open: false;
+    in property <string> vbus: "0.000";
+    in property <string> ibus: "0.000";
+    in property <string> pwr: "0.00";
+    in property <string> energy: "0.00";
+    in property <string> capacity: "0.0000";
+    in property <string> usb-lines: "D+ — V   D− — V\nCC1 — V   CC2 — V";
+    in property <string> dp-voltage: "—";
+    in property <string> dm-voltage: "—";
+    in property <string> cc1-voltage: "—";
+    in property <string> cc2-voltage: "—";
+    in property <string> cc-status: "等待数据…";
+    in property <string> cc-updated: "—";
+    in property <string> max-voltage: "—";
+    in property <string> max-voltage-time: "";
+    in property <string> max-current: "—";
+    in property <string> max-current-time: "";
+    in property <string> stat-peak-power: "—";
+    in property <string> stat-peak-power-time: "";
+    in property <string> average-power: "—";
+    in property <string> average-power-time: "";
+    in property <string> total-energy: "—";
+    in property <string> total-energy-time: "";
+    in property <string> total-capacity: "—";
+    in property <string> total-capacity-time: "";
+    in property <int> selected-metric: -1;
+    in property <string> plot-tooltip: "";
+    in property <string> status: "未连接";
+    in property <string> plot-selection: "";
+    in property <string> plot-axis-info: "";
+    in property <bool> measurement-active: false;
+    in property <string> measurement-summary: "";
+    in property <string> measurement-range: "";
+    in property <string> measurement-count: "";
+    in property <string> measurement-duration: "";
+    in property <string> measurement-energy: "";
+    in property <string> measurement-capacity: "";
+    in property <string> measurement-average-power: "";
+    in property <[MeasurementRow]> measurement-rows;
+    in property <bool> has-temperature: false;
+    in property <[string]> plot-multipliers;
+    in-out property <bool> show-voltage: true;
+    in-out property <bool> show-current: true;
+    in-out property <bool> show-power: true;
+    in-out property <bool> show-energy: false;
+    in-out property <bool> show-ah: false;
+    in-out property <bool> show-temp: false;
+    in-out property <bool> fill-power: true;
+    in property <string> rate: "—";
+    in property <string> ver: "—";
+    in property <string> info: "—";
+    in property <bool> recording: false;
+    in property <image> chart;
+    in property <image> data-line-chart;
+    in-out property <length> data-line-chart-w: 0px;
+    in-out property <length> data-line-chart-h: 0px;
+    in property <string> data-line-hover: "";
+    in-out property <length> data-line-hover-x: 0px;
+    in-out property <length> data-line-hover-y: 0px;
+    in property <bool> has-data: false;
+    in property <string> empty-hint: "点「开始记录」后曲线从这里开始";
+    in-out property <length> plot-w: 0px;
+    in-out property <length> plot-h: 0px;
+    in property <image> overview;
+    in-out property <length> overview-w: 0px;
+    in-out property <length> overview-h: 0px;
+
+    // 页签
+    in property <int> tab: 0;
+
+    // 诱骗
+    in property <int> proto: 1;
+    in property <[string]> proto-names;
+    in property <bool> decoy-on: false;
+    in property <string> decoy-note: "";
+    in property <string> decoy-max-power: "";
+    in property <[TierItem]> tiers;
+    in property <[TierItem]> fixed-left;
+    in property <[TierItem]> fixed-right;
+    in property <[TierItem]> adjustable-left;
+    in property <[TierItem]> adjustable-right;
+    in property <[TierItem]> avs-left;
+    in property <[TierItem]> avs-right;
+    in property <int> fixed-tier-count: 0;
+    in property <int> adjustable-tier-count: 0;
+    in property <int> avs-tier-count: 0;
+    in-out property <int> decoy-selected-tier: -1;
+    in-out property <int> decoy-adjust-v: 5000;
+    in-out property <int> decoy-adjust-i: 1000;
+    in-out property <string> decoy-adjust-v-text: "5000";
+    in-out property <string> decoy-adjust-i-text: "1000";
+
+    // 检测
+    in property <int> det-mode: 1;
+    in property <int> det-emarker: 0;
+    in property <[string]> det-emarker-model: ["NO eMarker", "zimi 50V 5A (IN)"];
+    in property <bool> det-on: false;
+    in property <bool> det-done: false;
+    in property <bool> det-export-enabled: false;
+    in property <string> det-export-note: "";
+    in property <bool> det-power-bank: false;
+    in property <bool> det-auto-pe: true;
+    callback det-options-picked(bool, bool);
+    callback det-export-image();
+    callback det-tile-picked(string);
+    callback det-detail-close();
+    in property <string> det-note: "";
+    in property <[DetTile]> det-left;
+    in property <[DetTile]> det-right;
+    in property <bool> det-detail-open: false;
+    in property <string> det-detail-title: "";
+    in property <string> det-detail-note: "";
+    in property <[DetDetailItem]> det-detail-items;
+    in property <string> device-sn: "—";
+    in property <string> device-model: "—（等待测量帧）";
+    in property <string> device-start-params: "—";
+    in property <string> device-info-crc: "—";
+    in property <string> device-info-raw: "—";
+    in property <string> device-firmware: "—";
+    in property <string> device-hardware: "—";
+    in property <string> session-phase: "未连接";
+    in property <string> total-frames: "0";
+    in property <string> measurement-frames: "0";
+    in property <string> dropped-frames: "0";
+    in property <string> bad-crc-frames: "0";
+    in property <string> voltage-range: "—";
+    in property <string> current-range: "—";
+    in property <string> peak-power: "—";
+    in property <[OfflineFileItem]> offline-files;
+    in property <string> offline-note: "";
+    in property <bool> offline-enabled: false;
+    in property <string> session-warnings: "";
+    in property <bool> advanced-unlocked: false;
+    in-out property <string> advanced-input: "";
+    in property <string> operation-log: "";
+    in property <string> runtime-log: "";
+    in property <[FileActionItem]> file-actions;
+    in property <int> sample-ms: 0;
+    in property <int> point-count: 0;
+    in property <string> export-note: "";
+    in property <[MessageItem]> messages;
+    in property <string> selected-message-number: "";
+    in property <string> selected-message-detail: "";
+    in property <string> selected-message-title: "";
+    in property <[DetDetailItem]> selected-message-fields;
+    in property <[MessageDetailRow]> selected-message-rows;
+    in property <bool> capturing: false;
+    in property <bool> hide-good-crc: true;
+    in property <int> capture-mode: 0;
+    in property <string> capture-note: "";
+    in property <bool> pdo-open: false;
+    in property <bool> pdo-can-query: false;
+    in property <bool> pdo-querying: false;
+    in property <[PdoItem]> pdo-items;
+    in property <string> pdo-summary: "";
+    in property <string> pdo-raw: "";
+    in property <string> pdo-note: "";
+    in-out property <string> rpd-path: "";
+    in-out property <string> curve-import-path: "";
+    in property <string> curve-import-note: "";
+    in property <bool> curve-import-busy: false;
+
+    // 抓包导出命名弹层：默认目录导出 / 手动选择位置；文件名 = 协议-时间-用户命名.ext
+    in-out property <bool> export-name-open: false;
+    in-out property <string> export-name-input: "";
+    in property <string> export-name-prefix: "PD";
+    in property <string> export-name-ext: "rpd";
+    in property <string> export-name-stamp: "";
+    in property <string> export-name-note: "";
+    in property <string> export-name-default-dir: "";
+    // 首次启动必须设置默认导出目录（也可在导出弹层中更改）
+    in-out property <bool> export-dir-setup-open: false;
+    in-out property <bool> exit-dialog-open: false;
+    in-out property <bool> safety-open: false;
+    in-out property <bool> pre-use-prompt-open: false;
+    in-out property <bool> safety-prompt-enabled: true;
+    in-out property <string> safety-input: "";
+    in property <string> safety-title: "安全确认";
+    in property <string> safety-notice: "";
+    in property <string> safety-sn: "";
+    in property <string> safety-time: "";
+    in property <bool> safety-requires-text: true;
+    in property <string> safety-error: "";
+    // NO eMarker 二次确认：查询无响应时不得猜测线缆状态，导出标签仍由用户确认或填写。
+    in-out property <bool> det-emarker-confirm-open: false;
+    in-out property <string> det-emarker-confirm-input: "";
+    in-out property <bool> det-emarker-confirm-none: false;
+    in property <string> det-emarker-confirm-title: "eMarker 二次确认";
+    in property <string> det-emarker-confirm-action: "确认并继续";
+    in property <string> det-emarker-confirm-note: "";
+    callback det-emarker-confirm-input-edited(string);
+    callback det-emarker-confirm-none-toggled(bool);
+    callback det-emarker-confirm-submit();
+    callback det-emarker-confirm-cancel();
+    callback safety-submit();
+    callback safety-cancel();
+    callback exit-dialog-minimize();
+    callback exit-dialog-exit();
+    callback exit-dialog-cancel();
+    in property <string> export-dir-current: "";
+    in property <string> export-dir-note: "";
+
+    callback connect-clicked();
+    callback record-clicked();
+    callback metric-picked(int);
+    callback metric-double-clicked(int);
+    callback plot-pointer(int, float);
+    callback overview-pointer(int, float);
+    callback plot-scroll(float, float);
+    callback tab-clicked(int);
+    callback plot-reset();
+    callback measurement-toggle();
+    callback measurement-dialog-close();
+    callback plot-toggle(int);
+    callback plot-axis(int, float);
+    callback data-line-pointer(int, float);
+    callback proto-picked(int);
+    callback decoy-toggle();
+    callback tier-picked(int);
+    callback adjust-picked(int, string, string);
+    callback adjust-slide-picked(int, int);
+    callback adjust-text-picked(int, string);
+    callback det-mode-picked(int);
+    callback det-emarker-picked(int);
+    callback det-toggle();
+    callback sample-picked(int);
+    callback export-csv();
+    callback export-rdb();
+    callback curve-import();
+    callback release-decoy();
+    callback capture-toggle();
+    callback capture-clear();
+    callback pdo-query();
+    callback pdo-close();
+    callback hide-good-crc-changed(bool);
+    callback capture-mode-picked(int);
+    callback rpd-export();
+    callback pd-csv-export();
+    callback rpd-import(string);
+    callback pd-csv-import(string);
+    callback message-picked(string);
+    callback advanced-unlock();
+    callback advanced-lock();
+    callback safety-prompt-toggle(bool);
+    callback pre-use-prompt-close();
+    callback operation-log-copy();
+    callback operation-log-clear();
+    callback runtime-log-copy();
+    callback runtime-log-clear();
+    callback file-action-open(int);
+    callback offline-list();
+    callback offline-fetch(int);
+    callback export-name-save-default();
+    callback export-name-save-as();
+    callback export-name-cancel();
+    callback export-dir-choose();
+    callback export-dir-use-default();
+
+    icon: @image-url("../resources/ryken-x3.png");
+    title: "RYKEN";
+    // 不给根 Window 固定 width/height：Slint 会把固定尺寸当成 min=max，
+    // 从而禁用 Windows 的最大化、贴顶和半屏分屏。初始尺寸由 Rust 设置，
+    // 这里只保留能维持界面可用的最小尺寸。
+    min-width: 600px;
+    min-height: 480px;
+    background: Theme.bg;
+
+    // 不透明底层：避免最大化/全屏瞬间软件渲染缓冲区尚未重绘时透出桌面。
+    Rectangle { x: 0px; y: 0px; width: parent.width; height: parent.height; background: Theme.bg; }
+
+    // 标准布局以 1120px 为安全宽度：窗口比它宽时 1:1 正常布局；比它窄时整页等比缩放，
+    // 避免检测参数栏、报文工具栏等被挤压溢出。恢复到 1120px 后自动回到正常比例。
+    property <float> ui-scale: max(0.1, min(1.0, root.width / 1120px));
+    Rectangle {
+        x: 0px; y: 0px;
+        width: root.width / root.ui-scale;
+        height: root.height / root.ui-scale;
+        transform-origin: { x: 0px, y: 0px };
+        transform-scale-x: root.ui-scale;
+        transform-scale-y: root.ui-scale;
+        clip: true;
+    VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        // ── 顶栏 ──
+        Rectangle {
+            height: 52px;
+            background: Theme.panel;
+
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 8px;
+                Image {
+                    source: @image-url("../resources/ryken-x3.png");
+                    width: 30px;
+                    height: 100%;
+                    image-fit: contain;
+                }
+                Text {
+                    text: "RYKEN";
+                    color: #2f4f48;
+                    font-size: 19px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.ver;
+                    color: Theme.dim;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+
+                Rectangle { width: 12px; }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                // 已连接后不再显示“连接设备”；不显示 Hz 速率。
+                // 右上角保留“已连接”状态和紧邻的“解除诱骗”按钮。
+                if (root.status != "已连接" && root.status != "已连接 · 等待数据") : VerticalLayout {
+                    height: 100%; alignment: center;
+                    Button {
+                        text: "连接设备";
+                        height: 30px;
+                        clicked => { root.connect-clicked(); }
+                    }
+                }
+                VerticalLayout {
+                    height: 100%; alignment: center;
+                    Text {
+                        text: root.status;
+                        color: (root.status == "已连接" || root.status == "已连接 · 等待数据") ? Theme.green : Theme.dim;
+                        font-size: 13px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+                VerticalLayout {
+                    height: 100%; alignment: center;
+                    Button {
+                        text: "解除诱骗";
+                        height: 30px;
+                        clicked => { root.release-decoy(); }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 46px;
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.line;
+            HorizontalLayout {
+                padding-left: 12px;
+                spacing: 8px;
+                for name[index] in ["实时曲线", "协议诱骗", "报文分析", "协议检测", "信息"] : Rectangle {
+                    width: 110px;
+                    property <bool> tab-warning: root.decoy-on && index == 1;
+                    property <bool> tab-pulse: false;
+                    Timer { interval: 650ms; running: tab-warning; triggered => { tab-pulse = !tab-pulse; } }
+                    background: tab-warning ? (tab-pulse ? #fee2e2 : #fef2f2)
+                        : (root.tab == index ? #eef4ff : transparent);
+                    accessible-role: button;
+                    accessible-label: name;
+                    accessible-checked: root.tab == index;
+                    Text {
+                        text: name;
+                        color: tab-warning ? (tab-pulse ? #dc2626 : #ef4444)
+                            : (root.tab == index ? Theme.blue : Theme.dim);
+                        font-weight: root.tab == index || tab-warning ? 600 : 400;
+                        font-size: 14px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { height: 2px; y: parent.height - self.height;
+                        background: tab-warning ? (tab-pulse ? #ef4444 : #fca5a5)
+                            : (root.tab == index ? Theme.blue : transparent); }
+                    TouchArea { clicked => { root.tab-clicked(index); } }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+
+        // ── 页面 ──
+        if (root.tab == 0) : LivePage {
+            vertical-stretch: 1;
+            vbus: root.vbus;
+            ibus: root.ibus;
+            pwr: root.pwr;
+            energy: root.energy;
+            capacity: root.capacity;
+            usb-lines: root.usb-lines;
+            dp-voltage: root.dp-voltage;
+            dm-voltage: root.dm-voltage;
+            cc1-voltage: root.cc1-voltage;
+            cc2-voltage: root.cc2-voltage;
+            cc-status: root.cc-status;
+            cc-updated: root.cc-updated;
+            max-voltage: root.max-voltage;
+            max-voltage-time: root.max-voltage-time;
+            max-current: root.max-current;
+            max-current-time: root.max-current-time;
+            peak-power: root.stat-peak-power;
+            peak-power-time: root.stat-peak-power-time;
+            average-power: root.average-power;
+            average-power-time: root.average-power-time;
+            total-energy: root.total-energy;
+            total-energy-time: root.total-energy-time;
+            total-capacity: root.total-capacity;
+            total-capacity-time: root.total-capacity-time;
+            selected-metric: root.selected-metric;
+            recording: root.recording;
+            sample-ms: root.sample-ms;
+            curve-import-path <=> root.curve-import-path;
+            curve-import-note: root.curve-import-note;
+            curve-import-busy: root.curve-import-busy;
+            record-clicked => { root.record-clicked(); }
+            sample-picked(ms) => { root.sample-picked(ms); }
+            export-csv => { root.export-csv(); }
+            export-rdb => { root.export-rdb(); }
+            curve-import => { root.curve-import(); }
+            info: root.info;
+            has-data: root.has-data;
+            empty-hint: root.empty-hint;
+            chart: root.chart;
+            plot-w <=> root.plot-w;
+            plot-h <=> root.plot-h;
+            data-line-chart: root.data-line-chart;
+            data-line-chart-w <=> root.data-line-chart-w;
+            data-line-chart-h <=> root.data-line-chart-h;
+            data-line-hover: root.data-line-hover;
+            data-line-hover-x <=> root.data-line-hover-x;
+            data-line-hover-y <=> root.data-line-hover-y;
+            overview: root.overview;
+            overview-w <=> root.overview-w;
+            overview-h <=> root.overview-h;
+            plot-tooltip: root.plot-tooltip;
+            plot-selection: root.plot-selection;
+            plot-axis-info: root.plot-axis-info;
+            measurement-active: root.measurement-active;
+            measurement-summary: root.measurement-summary;
+            measurement-range: root.measurement-range;
+            measurement-count: root.measurement-count;
+            measurement-duration: root.measurement-duration;
+            measurement-energy: root.measurement-energy;
+            measurement-capacity: root.measurement-capacity;
+            measurement-average-power: root.measurement-average-power;
+            measurement-rows: root.measurement-rows;
+            measurement-dialog-open: root.measurement-dialog-open;
+            plot-multipliers: root.plot-multipliers;
+            has-temperature: root.has-temperature;
+            show-voltage <=> root.show-voltage;
+            show-current <=> root.show-current;
+            show-power <=> root.show-power;
+            show-energy <=> root.show-energy;
+            show-ah <=> root.show-ah;
+            show-temp <=> root.show-temp;
+            fill-power <=> root.fill-power;
+            plot-reset => { root.plot-reset(); }
+            measurement-toggle => { root.measurement-toggle(); }
+            measurement-dialog-close => { root.measurement-dialog-close(); }
+            data-line-pointer(action, x) => { root.data-line-pointer(action, x); }
+            plot-toggle(index) => { root.plot-toggle(index); }
+            plot-axis(index, delta) => { root.plot-axis(index, delta); }
+            metric-picked(idx) => { root.metric-picked(idx); }
+            metric-double-clicked(idx) => { root.metric-double-clicked(idx); }
+            plot-pointer(action, x) => { root.plot-pointer(action, x); }
+            overview-pointer(action, x) => { root.overview-pointer(action, x); }
+            plot-scroll(x, delta) => { root.plot-scroll(x, delta); }
+        }
+
+        if (root.tab == 1) : DecoyPage {
+            vertical-stretch: 1;
+            proto-names: root.proto-names;
+            proto: root.proto;
+            emarker: root.det-emarker;
+            emarker-model: root.det-emarker-model;
+            on: root.decoy-on;
+            note: root.decoy-note;
+            max-power: root.decoy-max-power;
+            tiers: root.tiers;
+            fixed-left: root.fixed-left;
+            fixed-right: root.fixed-right;
+            adjustable-left: root.adjustable-left;
+            adjustable-right: root.adjustable-right;
+            avs-left: root.avs-left;
+            avs-right: root.avs-right;
+            fixed-count: root.fixed-tier-count;
+            adjustable-count: root.adjustable-tier-count;
+            avs-count: root.avs-tier-count;
+            selected-tier <=> root.decoy-selected-tier;
+            adjust-v <=> root.decoy-adjust-v;
+            adjust-i <=> root.decoy-adjust-i;
+            adjust-v-text <=> root.decoy-adjust-v-text;
+            adjust-i-text <=> root.decoy-adjust-i-text;
+
+            proto-picked(idx) => { root.proto-picked(idx); }
+            emarker-picked(idx) => { root.det-emarker-picked(idx); }
+            toggle => { root.decoy-toggle(); }
+            tier-picked(idx) => { root.tier-picked(idx); }
+            adjust-picked(idx, mv, ma) => { root.adjust-picked(idx, mv, ma); }
+            adjust-slide-picked(axis, value) => { root.adjust-slide-picked(axis, value); }
+            adjust-text-picked(axis, value) => { root.adjust-text-picked(axis, value); }
+        }
+
+        if (root.tab == 3) : DetectPage {
+            mode: root.det-mode;
+            emarker: root.det-emarker;
+            emarker-model: root.det-emarker-model;
+            on: root.det-on;
+            done: root.det-done;
+            export-enabled: root.det-export-enabled;
+            export-note: root.det-export-note;
+            power-bank: root.det-power-bank;
+            auto-pe: root.det-auto-pe;
+            options-picked(bank, pe) => { root.det-options-picked(bank, pe); }
+            note: root.det-note;
+            left: root.det-left;
+            right: root.det-right;
+            detail-open: root.det-detail-open;
+            detail-title: root.det-detail-title;
+            detail-note: root.det-detail-note;
+            detail-items: root.det-detail-items;
+
+            mode-picked(m) => { root.det-mode-picked(m); }
+            emarker-picked(m) => { root.det-emarker-picked(m); }
+            toggle => { root.det-toggle(); }
+            export-image => { root.det-export-image(); }
+            tile-picked(key) => { root.det-tile-picked(key); }
+            detail-close => { root.det-detail-close(); }
+        }
+
+        if (root.tab == 2) : MessagesPage {
+            messages: root.messages;
+            selected-message-number: root.selected-message-number;
+            selected-message-detail: root.selected-message-detail;
+            selected-message-title: root.selected-message-title;
+            selected-message-fields: root.selected-message-fields;
+            selected-message-rows: root.selected-message-rows;
+            capturing: root.capturing;
+            hide-good-crc: root.hide-good-crc;
+            capture-mode: root.capture-mode;
+            capture-note: root.capture-note;
+            pdo-open: root.pdo-open;
+            pdo-can-query: root.pdo-can-query;
+            pdo-querying: root.pdo-querying;
+            pdo-items: root.pdo-items;
+            pdo-summary: root.pdo-summary;
+            pdo-raw: root.pdo-raw;
+            pdo-note: root.pdo-note;
+            rpd-path <=> root.rpd-path;
+            capture-toggle => { root.capture-toggle(); }
+            capture-clear => { root.capture-clear(); }
+            pdo-query => { root.pdo-query(); }
+            pdo-close => { root.pdo-close(); }
+            rpd-export => { root.rpd-export(); }
+            pd-csv-export => { root.pd-csv-export(); }
+            rpd-import(path) => { root.rpd-import(path); }
+            pd-csv-import(path) => { root.pd-csv-import(path); }
+            hide-good-crc-changed(hidden) => { root.hide-good-crc-changed(hidden); }
+            capture-mode-picked(mode) => { root.capture-mode-picked(mode); }
+            message-picked(number) => { root.message-picked(number); }
+        }
+
+        if (root.tab == 4) : InfoPage {
+            vertical-stretch: 1;
+            connection-state: root.session-phase;
+            device-model: root.device-model;
+            serial-number: root.device-sn;
+            start-parameters: root.device-start-params;
+            info-crc: root.device-info-crc;
+            raw-info: root.device-info-raw;
+            firmware-version: root.device-firmware;
+            hardware-version: root.device-hardware;
+            total-frames: root.total-frames;
+            measurement-frames: root.measurement-frames;
+            dropped-frames: root.dropped-frames;
+            bad-crc-frames: root.bad-crc-frames;
+            voltage-range: root.voltage-range;
+            current-range: root.current-range;
+            peak-power: root.peak-power;
+            offline-files: root.offline-files;
+            offline-note: root.offline-note;
+            offline-enabled: root.offline-enabled;
+            warnings: root.session-warnings;
+            advanced-unlocked: root.advanced-unlocked;
+            advanced-input <=> root.advanced-input;
+            operation-log: root.operation-log;
+            runtime-log: root.runtime-log;
+            file-actions: root.file-actions;
+            export-dir-current: root.export-dir-current;
+            export-dir-note: root.export-dir-note;
+            advanced-unlock => { root.advanced-unlock(); }
+            advanced-lock => { root.advanced-lock(); }
+            export-dir-choose => { root.export-dir-choose(); }
+            safety-prompt-enabled: root.safety-prompt-enabled;
+            safety-prompt-toggle(v) => { root.safety-prompt-toggle(v); }
+            operation-log-copy => { root.operation-log-copy(); }
+            operation-log-clear => { root.operation-log-clear(); }
+            runtime-log-copy => { root.runtime-log-copy(); }
+            runtime-log-clear => { root.runtime-log-clear(); }
+            file-action-open(index) => { root.file-action-open(index); }
+            offline-list => { root.offline-list(); }
+            offline-fetch(index) => { root.offline-fetch(index); }
+        }
+
+    }
+
+    // 抓包导出命名：提示填写测试内容/设备名，文件名预览为 协议-时间-命名.ext。
+    if (root.export-name-open) : Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: #00000080;
+        TouchArea { width: 100%; height: 100%; }
+        Rectangle {
+            width: min(640px, parent.width - 32px);
+            height: 350px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.panel;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 22px;
+                spacing: 10px;
+                Text { text: "导出抓包 · 命名"; color: Theme.text; font-size: 18px; font-weight: 700; }
+                Text { text: "请填写本次测试内容或设备名称（例：小米120瓦、xx充电器120瓦），方便以后按文件名找到记录。"; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+                LineEdit {
+                    text <=> root.export-name-input;
+                    placeholder-text: "测试内容 / 设备名称，例如：小米120瓦";
+                    accepted => { root.export-name-save-default(); }
+                }
+                Text { text: "文件名预览：" + root.export-name-prefix + "-" + root.export-name-stamp + "-" + (root.export-name-input == "" ? "***" : root.export-name-input) + "." + root.export-name-ext; color: Theme.text; font-size: 12px; font-weight: 600; wrap: word-wrap; }
+                Text { text: "默认目录：" + root.export-name-default-dir; color: Theme.dim; font-size: 11px; wrap: word-wrap; }
+                Text { text: root.export-name-note; color: Theme.red; font-size: 11px; height: root.export-name-note == "" ? 0px : 18px; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "取消"; clicked => { root.export-name-cancel(); } }
+                    Button { text: "选择保存位置…"; clicked => { root.export-name-save-as(); } }
+                    Button { text: "保存到默认目录"; primary: true; clicked => { root.export-name-save-default(); } }
+                }
+            }
+        }
+    }
+
+    // 首次启动：先设置默认导出目录，之后“保存到默认目录”才可用。
+    if (root.export-dir-setup-open) : Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: #00000080;
+        TouchArea { width: 100%; height: 100%; }
+        Rectangle {
+            width: min(600px, parent.width - 32px);
+            height: 252px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.panel;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 22px;
+                spacing: 12px;
+                Text { text: "首次启动：请指定默认导出目录"; color: Theme.text; font-size: 18px; font-weight: 700; }
+                Text { text: "请指定默认保存路径，用于保存导出的报文、曲线和检测图片等文件。之后每次导出仍可选择其他位置。"; color: Theme.text; font-size: 13px; wrap: word-wrap; }
+                Text { text: "默认目录：" + root.export-dir-current; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+                Text { text: root.export-dir-note; color: Theme.red; font-size: 11px; height: root.export-dir-note == "" ? 0px : 18px; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "使用默认目录"; clicked => { root.export-dir-use-default(); } }
+                    Button { text: "选择文件夹…"; primary: true; clicked => { root.export-dir-choose(); } }
+                }
+            }
+        }
+    }
+    // 每天首次进入协议诱骗/协议检测页的端口设备移除提示；点击任意位置只关闭、不执行动作。
+    // 最上层 TouchArea 覆盖整个窗口，点击弹窗内部或任意空白都会立即关闭。
+    if (root.pre-use-prompt-open) : Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: #00000090;
+        Rectangle {
+            width: min(620px, parent.width - 32px);
+            height: 210px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.panel;
+            border-radius: 14px;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 24px;
+                alignment: center;
+                spacing: 14px;
+                Text { text: "在使用前请移除端口设备"; color: Theme.text; font-size: 26px; font-weight: 700; horizontal-alignment: center; wrap: word-wrap; }
+                Text { text: "点击任意位置关闭"; color: Theme.dim; font-size: 13px; horizontal-alignment: center; }
+            }
+        }
+        TouchArea {
+            width: 100%; height: 100%;
+            mouse-cursor: pointer;
+            clicked => { root.pre-use-prompt-close(); }
+        }
+    }
+    // NO eMarker 二次确认：查询未能确认时，导出标签必须由人明确确认或手动填写。
+    if (root.det-emarker-confirm-open) : Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: #000000A0;
+        TouchArea { width: 100%; height: 100%; }
+        Rectangle {
+            width: min(660px, parent.width - 32px);
+            height: min(470px, parent.height - 24px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.panel;
+            border-radius: 14px;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 24px;
+                spacing: 10px;
+                Text { text: root.det-emarker-confirm-title; color: Theme.text; font-size: 20px; font-weight: 700; }
+                Text {
+                    text: "检测参数为 NO eMarker。请在导出前人工确认本次实际 eMarker 状态；不完成确认不能导出图片。";
+                    color: Theme.text;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                Rectangle { height: 1px; background: Theme.line; }
+                Text { text: "方式一：手动填写 eMarker 信息（将替换图片中的 NO eMarker）"; color: Theme.text; font-size: 13px; font-weight: 600; }
+                LineEdit {
+                    text <=> root.det-emarker-confirm-input;
+                    placeholder-text: "例如：6A C-to-C eMarker 线（最多 30 字）";
+                    edited(text) => { root.det-emarker-confirm-input-edited(text); }
+                    accepted => { root.det-emarker-confirm-submit(); }
+                }
+                Text { text: "方式二：不填写，改为勾选确认"; color: Theme.dim; font-size: 11px; }
+                CheckBox {
+                    text: "我确认：本次检测确实没有使用 eMarker";
+                    checked <=> root.det-emarker-confirm-none;
+                    toggled => { root.det-emarker-confirm-none-toggled(self.checked); }
+                }
+                Text { text: "输入框与确认选项二选一；填写文字会自动取消勾选。"; color: Theme.dim; font-size: 11px; wrap: word-wrap; }
+                Text { text: root.det-emarker-confirm-note; color: Theme.red; font-size: 12px; height: root.det-emarker-confirm-note == "" ? 0px : 20px; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "取消"; clicked => { root.det-emarker-confirm-cancel(); } }
+                    Button { text: root.det-emarker-confirm-action; primary: true; clicked => { root.det-emarker-confirm-submit(); } }
+                }
+            }
+        }
+    }
+    if (root.safety-open) : Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: #00000090;
+        TouchArea { width: 100%; height: 100%; }
+        Rectangle {
+            width: root.safety-requires-text ? min(640px, parent.width - 32px) : min(480px, parent.width - 32px);
+            height: root.safety-requires-text ? 470px : 220px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.panel;
+            border-radius: 14px;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 22px;
+                spacing: 12px;
+                Text { text: root.safety-title; color: Theme.text; font-size: 18px; font-weight: 700; }
+                if (root.safety-requires-text) : Text { text: "请逐字手动输入下面这段安全声明："; color: Theme.dim; font-size: 12px; }
+                if (root.safety-requires-text) : Rectangle {
+                    height: 118px;
+                    background: #f8fafc;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    border-radius: 8px;
+                    Text { x: 12px; y: 10px; width: parent.width - 24px; height: parent.height - 20px; text: root.safety-notice; color: Theme.text; font-size: 14px; wrap: word-wrap; vertical-alignment: center; }
+                }
+                if (root.safety-requires-text) : Text { text: "末尾追加：SN  " + root.safety-sn + "    时间 HHmm  " + root.safety-time; color: Theme.text; font-size: 13px; font-weight: 600; }
+                if (root.safety-requires-text) : Text { text: "输入格式：安全声明原文 + SN + HHmm。请手动输入，禁止粘贴。"; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+                if (root.safety-requires-text) : LineEdit {
+                    text <=> root.safety-input;
+                    placeholder-text: "手动输入安全声明 + SN + HHmm，禁止粘贴";
+                    input-type: root.safety-input.starts-with("susu") ? InputType.password : InputType.text;
+                    key-pressed(event) => {
+                        if ((event.modifiers.control && (event.text == "v" || event.text == "V")) || (event.modifiers.shift && event.text == "Insert")) { return accept; }
+                        return reject;
+                    }
+                    accepted => { root.safety-submit(); }
+                }
+                if (root.safety-error != "") : Text { text: root.safety-error; color: Theme.red; font-size: 11px; height: 20px; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "取消"; clicked => { root.safety-cancel(); } }
+                    Button { text: root.safety-requires-text ? "验证并继续" : "我已了解，继续"; primary: true; clicked => { root.safety-submit(); } }
+                }
+            }
+        }
+    }
+    // 标题栏关闭：选择最小化后台运行，或确认退出。放在最上层，安全确认/移除提示打开时按 X 也能直接看到。
+    if (root.exit-dialog-open) : Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: #00000080;
+        TouchArea { width: 100%; height: 100%; }
+        Rectangle {
+            width: min(660px, parent.width - 24px);
+            height: min(350px, parent.height - 24px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.panel;
+            border-radius: 16px;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+                HorizontalLayout {
+                    Text { text: "退出 RYKEN?"; color: Theme.text; font-size: 18px; font-weight: 700; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "×"; width: 34px; height: 34px; clicked => { root.exit-dialog-cancel(); } }
+                }
+                Text { text: "要退出上位机吗？"; color: Theme.text; font-size: 22px; font-weight: 700; }
+                Text { text: "最小化后程序仍在后台运行，设备保持连接。"; color: Theme.dim; font-size: 14px; wrap: word-wrap; }
+                Text { text: "退出时会先结束正在运行的诱骗/协议检测任务并发送解除指令；若正在记录，会先暂停记录并完成导出后再关闭。"; color: Theme.dim; font-size: 13px; wrap: word-wrap; }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "最小化"; width: 150px; height: 42px; clicked => { root.exit-dialog-minimize(); } }
+                    Button { text: "退出"; width: 140px; height: 42px; primary: true; clicked => { root.exit-dialog-exit(); } }
+                }
+            }
+        }
+    }
+    }
+}

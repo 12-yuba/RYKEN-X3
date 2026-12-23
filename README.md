@@ -31,6 +31,20 @@ https://github.com/12-yuba/RYKEN-X3/releases
 <img width="350" height="420" alt="image" src="https://github.com/user-attachments/assets/d6cab4bb-9742-4393-8be3-e625462596fd" /><img width="350" height="420" alt="image" src="https://github.com/user-attachments/assets/c9ca62b7-b0b3-4142-a4f0-238be0b83fa4" />
 <img width="900" height="502" alt="image" src="https://github.com/user-attachments/assets/79839ac2-bfd0-4843-a0e1-6f99ce016ba5" />
 
+# 源码
+
+本仓库 `main` 分支包含 RYKEN-X3 上位机完整源码（Rust + Slint，v0.1.2）：
+
+| crate | 说明 |
+|---|---|
+| `rkx3-core` | USB PD 功率表协议核心（帧 / 测量 / 信息 / PD 对象 / 档位表） |
+| `rkx3-hid` | Windows HID 传输层，零第三方依赖，直接绑 SetupAPI / hid.dll |
+| `rkx3-app` | 业务状态层：连接状态机 / 心跳看门狗 / 记录积分 / 丢帧统计 |
+| `rkx3-ui` | 桌面界面（Slint）：实时曲线 / 诱骗 / 检测 / 报文 / 设置 |
+| `rkx3-cli` | 协议命令行工具：回放报文、校验 CRC、组帧 |
+
+构建：`cargo build --release`（产物 `target/release/RYKEN-X3.exe`）。Windows 构建需要资源编译器 `rc`（MSVC 开发者命令行）或 `windres`（GNU 工具链）。
+
 # 许可证
 
 本项目采用 [GNU General Public License v3.0 or later](LICENSE)（GPL-3.0-or-later）开源。
@@ -51,3 +65,5 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 ```
+
+> 第三方字体声明：`rkx3-ui/resources/` 内的字体文件「黑糖话梅 / Black Sugar Plum Candy」（文件名为 `Roboto-Regular.ttf`）按 [SIL Open Font License 1.1](rkx3-ui/resources/OFL.txt) 独立授权，不适用本项目的 GPL-3.0-or-later。

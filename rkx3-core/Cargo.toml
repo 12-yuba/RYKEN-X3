@@ -1,0 +1,10 @@
+[package]
+name = "rkx3-core"
+description = "RYKEN RK-X3 USB PD 功率表协议核心（帧/测量/信息/PD 对象/档位表）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# 刻意保持零依赖：CI 可离线构建，且不受 crate 生态变动影响
+[dependencies]

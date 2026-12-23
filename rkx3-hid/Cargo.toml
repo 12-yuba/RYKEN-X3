@@ -1,0 +1,10 @@
+[package]
+name = "rkx3-hid"
+description = "RK-X3 Windows HID 传输层：零第三方依赖，直接绑 SetupAPI / hid.dll / kernel32"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# 刻意不引 windows-sys：只有几个函数，自己绑能保持离线可构建
+[dependencies]

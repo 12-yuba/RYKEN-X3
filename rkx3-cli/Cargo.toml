@@ -1,0 +1,18 @@
+[package]
+name = "rkx3-cli"
+description = "RK-X3 协议命令行工具：回放报文、校验 CRC、组帧"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rkx3"
+path = "src/main.rs"
+
+[dependencies]
+rkx3-core = { path = "../rkx3-core" }
+rkx3-app = { path = "../rkx3-app" }
+
+[target.'cfg(windows)'.dependencies]
+rkx3-hid = { path = "../rkx3-hid" }

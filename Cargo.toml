@@ -1,0 +1,18 @@
+[workspace]
+members = ["rkx3-core", "rkx3-hid", "rkx3-app", "rkx3-ui", "rkx3-cli"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.2"
+edition = "2021"
+rust-version = "1.75"
+license = "GPL-3.0-or-later"
+authors = ["RYKEN-X3 host project contributors"]
+
+# 体积优先：单 exe 目标 ≤ 12 MB（安装包 ≤ 50 MB）
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
